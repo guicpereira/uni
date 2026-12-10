@@ -1,0 +1,1548 @@
+EMU8086 GENERATED LISTING. MACHINE CODE <- SOURCE.
+ 
+tarefa5_comentado.com -- emu8086 assembler version: 4.08  
+ 
+[ 12/7/2026  --  1:46:38 PM ] 
+ 
+===================================================================================================
+[LINE]     LOC: MACHINE CODE                          SOURCE
+===================================================================================================
+ 
+[   1]        :                                       ; Tarefa Laboratorial #05 - Arquitetura de Computadores 2026/2027
+[   2]        :                                       ; Calculadora de enderecos IPv4 e IPv6 em Assembly 8086 (emu8086)
+[   3]        :                                       ;
+[   4]        :                                       ; O utilizador escreve os dados numa so linha, por exemplo:
+[   5]        :                                       ;   172.10.25.135/26
+[   6]        :                                       ;   172.10.25.135 255.255.255.192
+[   7]        :                                       ;   2001:db8:1234:5678:9abc::135/73
+[   8]        :                                       ;   2001:db8:1234:5678:9abc::135 73
+[   9]        :                                       ;   2001:db8:1234:5678:9abc::135 ffff:ffff:ffff:ffff:ff80::
+[  10]        :                                       ; O programa descobre sozinho se e IPv4 ou IPv6 e qual dos formatos foi
+[  11]        :                                       ; usado, valida os dados e mostra:
+[  12]        :                                       ;   IPv4: rede, broadcast, primeiro e ultimo host
+[  13]        :                                       ;   IPv6: rede (com prefixo), primeiro e ultimo endereco
+[  14]        :                                       ;
+[  15]        :                                       ; Os registos do 8086 so tem 16 bits, por isso cada endereco fica num
+[  16]        :                                       ; vetor de palavras de 16 bits: 2 palavras no IPv4 e 8 palavras no IPv6.
+[  17]        :                                       ; A palavra 0 e a mais significativa (em 172.10.25.135, addr_v[0] = 172.10
+[  18]        :                                       ; e addr_v[1] = 25.135). As rotinas de calculo percorrem 'nwords' palavras,
+[  19]        :                                       ; por isso as mesmas rotinas servem para 32 e para 128 bits.
+[  20]        :                                       
+[  21]        :                                       org 100h
+[  22]        :                                       
+[  23]        :                                       ; ---------- programa principal ----------
+[  24]    0100:                                       inicio:
+[  25]    0100: BA 3D 09                              lea dx, [msg_cab]              ; titulo e exemplos de entrada
+[  26]    0103: E8 24 08                              call imp_str
+[  27]        :                                       
+[  28]    0106:                                       ciclo:
+[  29]    0106: E8 28 08                              call nova_linha
+[  30]    0109: BA 65 0B                              lea dx, [msg_prompt]           ; "Endereco> "
+[  31]    010C: E8 1B 08                              call imp_str
+[  32]    010F: E8 CB 07                              call le_linha                  ; a linha fica em 'buffer', acabada em 0
+[  33]        :                                       
+[  34]    0112: BE C5 0F                              lea si, [buffer]
+[  35]    0115: E8 9A 03                              call salta_espacos
+[  36]    0118: 8A 04                                 mov al, [si]
+[  37]    011A: 3C 00                                 cmp al, 0
+[  38]    011C: 74 05                                 je fim_prog                    ; so carregou ENTER -> sair
+[  39]        :                                       
+[  40]    011E: E8 0E 00                              call processa                  ; trata a linha (ou mostra o erro)
+[  41]    0121: EB E3                                 jmp ciclo                      ; volta a pedir outro endereco
+[  42]        :                                       
+[  43]    0123:                                       fim_prog:
+[  44]    0123: BA 70 0B                              lea dx, [msg_fim]
+[  45]    0126: E8 01 08                              call imp_str
+[  46]    0129: B4 4C                                 mov ah, 4Ch                    ; terminar o programa
+[  47]    012B: B0 00                                 mov al, 0
+[  48]    012D: CD 21                                 int 21h
+[  49]        :                                       
+[  50]        :                                       ; ---------- processa ----------
+[  51]        :                                       ; Trata uma linha: descobre o protocolo, le o endereco, le o prefixo
+[  52]        :                                       ; (ou a mascara), valida tudo, faz as contas e mostra o resultado.
+[  53]        :                                       ; Se algo estiver mal, escreve a mensagem de erro e volta ao ciclo.
+[  54]        :                                       ; Entrada: SI aponta para o primeiro caracter da linha que nao e espaco
+[  55]    012F:                                       processa:
+[  56]    012F: 89 36 63 0F                           mov [addr_ini], si             ; guardar onde comeca o endereco
+[  57]    0133: E8 23 01                              call deteta_proto              ; is_v6 = 0 ou 1 (CF = 1 se nao souber)
+[  58]    0136: 73 03 E9 D8 00                        jc erro_proto
+[  59]        :                                       
+[  60]    013B: A0 59 0F                              mov al, [is_v6]
+[  61]    013E: 3C 00                                 cmp al, 0
+[  62]    0140: 74 0E                                 je pr_cfg4
+[  63]        :                                       
+[  64]        :                                       ; IPv6: 8 palavras de 16 bits
+[  65]    0142: B8 08 00                              mov ax, 8
+[  66]    0145: A3 5F 0F                              mov [nwords], ax
+[  67]    0148: BF 71 0F                              lea di, [addr_v]
+[  68]    014B: E8 A9 01                              call parse_ipv6
+[  69]    014E: EB 0C                                 jmp pr_depois_addr
+[  70]        :                                       
+[  71]    0150:                                       pr_cfg4:
+[  72]        :                                       ; IPv4: 2 palavras de 16 bits
+[  73]    0150: B8 02 00                              mov ax, 2
+[  74]    0153: A3 5F 0F                              mov [nwords], ax
+[  75]    0156: BF 71 0F                              lea di, [addr_v]
+[  76]    0159: E8 5A 01                              call parse_ipv4
+[  77]        :                                       
+[  78]    015C:                                       pr_depois_addr:
+[  79]    015C: 73 03 E9 B9 00                        jc erro_addr                   ; o endereco tem erros
+[  80]    0161: 8B C6                                 mov ax, si                     ; tamanho do texto do endereco, para o
+[  81]    0163: 2B 06 63 0F                           sub ax, [addr_ini]             ; mostrar depois tal como foi escrito
+[  82]    0167: A3 65 0F                              mov [addr_len], ax
+[  83]        :                                       
+[  84]        :                                       ; Depois do endereco pode vir '/P' (CIDR) ou um espaco e um 2.o campo
+[  85]    016A: 8A 04                                 mov al, [si]
+[  86]    016C: 3C 2F                                 cmp al, '/'
+[  87]    016E: 75 13                                 jne pr_token2
+[  88]        :                                       
+[  89]    0170: 46                                    inc si                         ; saltar a '/'
+[  90]    0171: E8 A2 02                              call parse_dec3
+[  91]    0174: 73 03 E9 A8 00                        jc erro_pref
+[  92]    0179: A3 61 0F                              mov [prefixo], ax
+[  93]    017C: B0 01                                 mov al, 1                      ; formato 1: endereco/prefixo
+[  94]    017E: A2 5A 0F                              mov [fmt_id], al
+[  95]    0181: EB 5F                                 jmp pr_fim_pref
+[  96]        :                                       
+[  97]    0183:                                       pr_token2:
+[  98]    0183: E8 2C 03                              call salta_espacos
+[  99]    0186: 8A 04                                 mov al, [si]
+[ 100]    0188: 3C 00                                 cmp al, 0
+[ 101]    018A: 75 03 E9 99 00                        je erro_sem_pref               ; nao ha 2.o campo
+[ 102]    018F: E8 FC 00                              call tipo_token2               ; AL = 0 numero, 1 tem ':', 2 tem '.'
+[ 103]    0192: 3C 00                                 cmp al, 0
+[ 104]    0194: 74 3F                                 je pr_t2_dec
+[ 105]    0196: 3C 01                                 cmp al, 1
+[ 106]    0198: 74 17                                 je pr_t2_hex
+[ 107]        :                                       
+[ 108]        :                                       ; 2.o campo com pontos: e uma mascara IPv4 (ex: 255.255.255.192)
+[ 109]    019A: A0 59 0F                              mov al, [is_v6]
+[ 110]    019D: 3C 00                                 cmp al, 0
+[ 111]    019F: 74 03 E9 99 00                        jne erro_mask_mista            ; mascara IPv4 com endereco IPv6
+[ 112]    01A4: BF 81 0F                              lea di, [mask_v]
+[ 113]    01A7: E8 0C 01                              call parse_ipv4
+[ 114]    01AA: 73 03 E9 80 00                        jc erro_mask
+[ 115]    01AF: EB 12                                 jmp pr_t2_m2p
+[ 116]        :                                       
+[ 117]    01B1:                                       pr_t2_hex:
+[ 118]        :                                       ; 2.o campo com ':': e uma mascara IPv6 (ex: ffff:ffff::)
+[ 119]    01B1: A0 59 0F                              mov al, [is_v6]
+[ 120]    01B4: 3C 00                                 cmp al, 0
+[ 121]    01B6: 75 03 E9 82 00                        je erro_mask_mista             ; mascara IPv6 com endereco IPv4
+[ 122]    01BB: BF 81 0F                              lea di, [mask_v]
+[ 123]    01BE: E8 36 01                              call parse_ipv6
+[ 124]    01C1: 72 6C                                 jc erro_mask
+[ 125]        :                                       
+[ 126]    01C3:                                       pr_t2_m2p:
+[ 127]    01C3: BF 81 0F                              lea di, [mask_v]
+[ 128]    01C6: E8 F9 02                              call masc_para_pref            ; conta os bits a 1 da mascara
+[ 129]    01C9: 72 6B                                 jc erro_mask_cont              ; mascara com um 1 depois de um 0
+[ 130]    01CB: A3 61 0F                              mov [prefixo], ax
+[ 131]    01CE: B0 02                                 mov al, 2                      ; formato 2: endereco + mascara
+[ 132]    01D0: A2 5A 0F                              mov [fmt_id], al
+[ 133]    01D3: EB 0D                                 jmp pr_fim_pref
+[ 134]        :                                       
+[ 135]    01D5:                                       pr_t2_dec:
+[ 136]    01D5: E8 3E 02                              call parse_dec3                ; 2.o campo so com algarismos: prefixo
+[ 137]    01D8: 72 47                                 jc erro_pref
+[ 138]    01DA: A3 61 0F                              mov [prefixo], ax
+[ 139]    01DD: B0 03                                 mov al, 3                      ; formato 3: endereco + comprimento
+[ 140]    01DF: A2 5A 0F                              mov [fmt_id], al
+[ 141]        :                                       
+[ 142]    01E2:                                       pr_fim_pref:
+[ 143]    01E2: E8 CD 02                              call salta_espacos
+[ 144]    01E5: 8A 04                                 mov al, [si]
+[ 145]    01E7: 3C 00                                 cmp al, 0
+[ 146]    01E9: 75 59                                 jne erro_lixo                  ; sobrou texto no fim da linha
+[ 147]        :                                       
+[ 148]        :                                       ; Prefixos aceites: IPv4 de /1 a /30 e IPv6 de /0 a /128
+[ 149]    01EB: A0 59 0F                              mov al, [is_v6]
+[ 150]    01EE: 3C 00                                 cmp al, 0
+[ 151]    01F0: 75 0F                                 jne pr_val6
+[ 152]    01F2: A1 61 0F                              mov ax, [prefixo]
+[ 153]    01F5: 3D 01 00                              cmp ax, 1
+[ 154]    01F8: 72 51                                 jb erro_pref_v4
+[ 155]    01FA: 3D 1E 00                              cmp ax, 30
+[ 156]    01FD: 77 4C                                 ja erro_pref_v4
+[ 157]    01FF: EB 08                                 jmp pr_calc
+[ 158]    0201:                                       pr_val6:
+[ 159]    0201: A1 61 0F                              mov ax, [prefixo]
+[ 160]    0204: 3D 80 00                              cmp ax, 128
+[ 161]    0207: 77 49                                 ja erro_pref_v6
+[ 162]        :                                       
+[ 163]    0209:                                       pr_calc:
+[ 164]    0209: E8 EF 02                              call constroi_mascara          ; mascara a partir do prefixo
+[ 165]    020C: E8 28 03                              call calcula                   ; rede e ultimo endereco
+[ 166]    020F: E8 A5 03                              call imprime_resultado
+[ 167]    0212: C3                                    ret
+[ 168]        :                                       
+[ 169]        :                                       ; Erros: cada um escreve a sua mensagem e volta ao ciclo principal
+[ 170]    0213:                                       erro_proto:
+[ 171]    0213: BA 80 0D                              lea dx, [msg_e_proto]
+[ 172]    0216: E8 11 07                              call imp_str
+[ 173]    0219: C3                                    ret
+[ 174]    021A:                                       erro_addr:
+[ 175]    021A: BA C0 0D                              lea dx, [msg_e_addr]
+[ 176]    021D: E8 0A 07                              call imp_str
+[ 177]    0220: C3                                    ret
+[ 178]    0221:                                       erro_pref:
+[ 179]    0221: BA DB 0D                              lea dx, [msg_e_pref]
+[ 180]    0224: E8 03 07                              call imp_str
+[ 181]    0227: C3                                    ret
+[ 182]    0228:                                       erro_sem_pref:
+[ 183]    0228: BA 04 0E                              lea dx, [msg_e_sempr]
+[ 184]    022B: E8 FC 06                              call imp_str
+[ 185]    022E: C3                                    ret
+[ 186]    022F:                                       erro_mask:
+[ 187]    022F: BA 39 0E                              lea dx, [msg_e_mask]
+[ 188]    0232: E8 F5 06                              call imp_str
+[ 189]    0235: C3                                    ret
+[ 190]    0236:                                       erro_mask_cont:
+[ 191]    0236: BA 53 0E                              lea dx, [msg_e_cont]
+[ 192]    0239: E8 EE 06                              call imp_str
+[ 193]    023C: C3                                    ret
+[ 194]    023D:                                       erro_mask_mista:
+[ 195]    023D: BA 91 0E                              lea dx, [msg_e_mista]
+[ 196]    0240: E8 E7 06                              call imp_str
+[ 197]    0243: C3                                    ret
+[ 198]    0244:                                       erro_lixo:
+[ 199]    0244: BA C5 0E                              lea dx, [msg_e_lixo]
+[ 200]    0247: E8 E0 06                              call imp_str
+[ 201]    024A: C3                                    ret
+[ 202]    024B:                                       erro_pref_v4:
+[ 203]    024B: BA F0 0E                              lea dx, [msg_e_p4]
+[ 204]    024E: E8 D9 06                              call imp_str
+[ 205]    0251: C3                                    ret
+[ 206]    0252:                                       erro_pref_v6:
+[ 207]    0252: BA 24 0F                              lea dx, [msg_e_p6]
+[ 208]    0255: E8 D2 06                              call imp_str
+[ 209]    0258: C3                                    ret
+[ 210]        :                                       
+[ 211]        :                                       ; ---------- deteta_proto ----------
+[ 212]        :                                       ; Percorre o 1.o campo ate encontrar um separador:
+[ 213]        :                                       ; ':' -> IPv6, '.' -> IPv4. Para no fim do campo (espaco, TAB, '/' ou 0).
+[ 214]        :                                       ; Entrada: SI aponta para o endereco (SI nao e alterado)
+[ 215]        :                                       ; Saida: is_v6 = 1 ou 0; CF = 1 se nao encontrou nem ':' nem '.'
+[ 216]    0259:                                       deteta_proto:
+[ 217]    0259: 56                                    push si
+[ 218]    025A: 50                                    push ax
+[ 219]    025B:                                       dp_loop:
+[ 220]    025B: 8A 04                                 mov al, [si]
+[ 221]    025D: 3C 00                                 cmp al, 0
+[ 222]    025F: 74 29                                 je dp_sem
+[ 223]    0261: 3C 20                                 cmp al, ' '
+[ 224]    0263: 74 25                                 je dp_sem
+[ 225]    0265: 3C 09                                 cmp al, 9                      ; TAB
+[ 226]    0267: 74 21                                 je dp_sem
+[ 227]    0269: 3C 2F                                 cmp al, '/'
+[ 228]    026B: 74 1D                                 je dp_sem
+[ 229]    026D: 3C 3A                                 cmp al, ':'
+[ 230]    026F: 74 07                                 je dp_v6
+[ 231]    0271: 3C 2E                                 cmp al, '.'
+[ 232]    0273: 74 0C                                 je dp_v4
+[ 233]    0275: 46                                    inc si
+[ 234]    0276: EB E3                                 jmp dp_loop
+[ 235]    0278:                                       dp_v6:
+[ 236]    0278: B0 01                                 mov al, 1
+[ 237]    027A: A2 59 0F                              mov [is_v6], al
+[ 238]    027D: 58                                    pop ax
+[ 239]    027E: 5E                                    pop si
+[ 240]    027F: F8                                    clc
+[ 241]    0280: C3                                    ret
+[ 242]    0281:                                       dp_v4:
+[ 243]    0281: B0 00                                 mov al, 0
+[ 244]    0283: A2 59 0F                              mov [is_v6], al
+[ 245]    0286: 58                                    pop ax
+[ 246]    0287: 5E                                    pop si
+[ 247]    0288: F8                                    clc
+[ 248]    0289: C3                                    ret
+[ 249]    028A:                                       dp_sem:
+[ 250]    028A: 58                                    pop ax
+[ 251]    028B: 5E                                    pop si
+[ 252]    028C: F9                                    stc
+[ 253]    028D: C3                                    ret
+[ 254]        :                                       
+[ 255]        :                                       ; ---------- tipo_token2 ----------
+[ 256]        :                                       ; Ve o que e o 2.o campo pelos caracteres que tem.
+[ 257]        :                                       ; Entrada: SI aponta para o 2.o campo (SI nao e alterado)
+[ 258]        :                                       ; Saida: AL = 1 se tem ':' (mascara IPv6)
+[ 259]        :                                       ;        AL = 2 se tem '.' (mascara IPv4)
+[ 260]        :                                       ;        AL = 0 se nao tem nenhum (comprimento do prefixo)
+[ 261]    028E:                                       tipo_token2:
+[ 262]    028E: 56                                    push si
+[ 263]    028F: 53                                    push bx
+[ 264]    0290: B3 00                                 mov bl, 0
+[ 265]    0292:                                       tt_loop:
+[ 266]    0292: 8A 04                                 mov al, [si]
+[ 267]    0294: 3C 00                                 cmp al, 0
+[ 268]    0296: 74 19                                 je tt_fim
+[ 269]    0298: 3C 20                                 cmp al, ' '
+[ 270]    029A: 74 15                                 je tt_fim
+[ 271]    029C: 3C 09                                 cmp al, 9
+[ 272]    029E: 74 11                                 je tt_fim
+[ 273]    02A0: 3C 3A                                 cmp al, ':'
+[ 274]    02A2: 74 07                                 je tt_hex
+[ 275]    02A4: 3C 2E                                 cmp al, '.'
+[ 276]    02A6: 74 07                                 je tt_dot
+[ 277]    02A8: 46                                    inc si
+[ 278]    02A9: EB E7                                 jmp tt_loop
+[ 279]    02AB:                                       tt_hex:
+[ 280]    02AB: B3 01                                 mov bl, 1
+[ 281]    02AD: EB 02                                 jmp tt_fim
+[ 282]    02AF:                                       tt_dot:
+[ 283]    02AF: B3 02                                 mov bl, 2
+[ 284]    02B1:                                       tt_fim:
+[ 285]    02B1: 8A C3                                 mov al, bl
+[ 286]    02B3: 5B                                    pop bx
+[ 287]    02B4: 5E                                    pop si
+[ 288]    02B5: C3                                    ret
+[ 289]        :                                       
+[ 290]        :                                       ; ---------- parse_ipv4 ----------
+[ 291]        :                                       ; Converte o texto "A.B.C.D" em 2 palavras: [DI] = A:B e [DI+2] = C:D.
+[ 292]        :                                       ; Cada octeto tem de ter 1 a 3 algarismos e valer no maximo 255.
+[ 293]        :                                       ; Entrada: SI aponta para o texto, DI para o vetor de destino
+[ 294]        :                                       ; Saida: CF = 1 se houver erro; SI fica no caracter a seguir ao endereco
+[ 295]    02B6:                                       parse_ipv4:
+[ 296]    02B6: 53                                    push bx
+[ 297]    02B7: 51                                    push cx
+[ 298]    02B8: BB 5B 0F                              lea bx, [oct]
+[ 299]    02BB: B9 04 00                              mov cx, 4                      ; tem de haver 4 octetos
+[ 300]    02BE:                                       p4_loop:
+[ 301]    02BE: E8 55 01                              call parse_dec3
+[ 302]    02C1: 72 30                                 jc p4_err
+[ 303]    02C3: 3D FF 00                              cmp ax, 255
+[ 304]    02C6: 77 2B                                 ja p4_err
+[ 305]    02C8: 88 07                                 mov [bx], al                   ; guardar o octeto em oct[]
+[ 306]    02CA: 43                                    inc bx
+[ 307]    02CB: 49                                    dec cx
+[ 308]    02CC: 74 09                                 jz p4_fim
+[ 309]    02CE: 8A 04                                 mov al, [si]                   ; entre octetos tem de haver um '.'
+[ 310]    02D0: 3C 2E                                 cmp al, '.'
+[ 311]    02D2: 75 1F                                 jne p4_err
+[ 312]    02D4: 46                                    inc si
+[ 313]    02D5: EB E7                                 jmp p4_loop
+[ 314]    02D7:                                       p4_fim:
+[ 315]    02D7: E8 C0 01                              call e_terminador              ; depois do 4.o octeto o campo tem de
+[ 316]    02DA: 75 17                                 jne p4_err                     ; acabar (ex: 1.2.3.4.5 da erro)
+[ 317]    02DC: BB 5B 0F                              lea bx, [oct]                  ; juntar os octetos 2 a 2:
+[ 318]    02DF: 8A 27                                 mov ah, [bx]                   ; AH = A, AL = B
+[ 319]    02E1: 8A 47 01                              mov al, [bx+1]
+[ 320]    02E4: 89 05                                 mov [di], ax
+[ 321]    02E6: 8A 67 02                              mov ah, [bx+2]                 ; AH = C, AL = D
+[ 322]    02E9: 8A 47 03                              mov al, [bx+3]
+[ 323]    02EC: 89 45 02                              mov [di+2], ax
+[ 324]    02EF: 59                                    pop cx
+[ 325]    02F0: 5B                                    pop bx
+[ 326]    02F1: F8                                    clc
+[ 327]    02F2: C3                                    ret
+[ 328]    02F3:                                       p4_err:
+[ 329]    02F3: 59                                    pop cx
+[ 330]    02F4: 5B                                    pop bx
+[ 331]    02F5: F9                                    stc
+[ 332]    02F6: C3                                    ret
+[ 333]        :                                       
+[ 334]        :                                       ; ---------- parse_ipv6 ----------
+[ 335]        :                                       ; Converte um endereco IPv6 em 8 palavras. Aceita a forma completa
+[ 336]        :                                       ; (8 grupos) e a abreviada com '::' (os grupos em falta sao zeros).
+[ 337]        :                                       ; Os grupos lidos vao primeiro para tmp_v. idx_gap guarda quantos grupos
+[ 338]        :                                       ; havia antes do '::' (0FFFFh = nao ha '::'). No fim, os grupos antes do
+[ 339]        :                                       ; '::' vao para o inicio do destino e os de depois vao para o fim.
+[ 340]        :                                       ; Ex: 2001:db8::1 -> 2001 0db8 0000 0000 0000 0000 0000 0001
+[ 341]        :                                       ; Entrada: SI aponta para o texto, DI para o vetor de destino
+[ 342]        :                                       ; Saida: CF = 1 se houver erro; SI fica no caracter a seguir ao endereco
+[ 343]    02F7:                                       parse_ipv6:
+[ 344]    02F7: 53                                    push bx
+[ 345]    02F8: 51                                    push cx
+[ 346]    02F9: 52                                    push dx
+[ 347]    02FA: 57                                    push di
+[ 348]    02FB: B8 00 00                              mov ax, 0
+[ 349]    02FE: A3 67 0F                              mov [n_grupos], ax
+[ 350]    0301: B8 FF FF                              mov ax, 0FFFFh
+[ 351]    0304: A3 69 0F                              mov [idx_gap], ax
+[ 352]        :                                       
+[ 353]    0307: 8A 04                                 mov al, [si]                   ; se comeca por ':' tem de ser "::"
+[ 354]    0309: 3C 3A                                 cmp al, ':'
+[ 355]    030B: 75 18                                 jne p6_loop
+[ 356]    030D: 8A 44 01                              mov al, [si+1]
+[ 357]    0310: 3C 3A                                 cmp al, ':'
+[ 358]    0312: 74 03 E9 F9 00                        jne p6_err
+[ 359]    0317: 83 C6 02                              add si, 2
+[ 360]    031A: B8 00 00                              mov ax, 0
+[ 361]    031D: A3 69 0F                              mov [idx_gap], ax              ; o '::' esta antes do 1.o grupo
+[ 362]    0320: E8 77 01                              call e_terminador
+[ 363]    0323: 74 54                                 je p6_fim                      ; o endereco e so "::"
+[ 364]        :                                       
+[ 365]    0325:                                       p6_loop:
+[ 366]    0325: E8 29 01                              call parse_hex4                ; ler um grupo (1 a 4 algarismos hex)
+[ 367]    0328: 73 03 E9 E3 00                        jc p6_err
+[ 368]    032D: 8B 1E 67 0F                           mov bx, [n_grupos]
+[ 369]    0331: 83 FB 08                              cmp bx, 8                      ; mais de 8 grupos da erro
+[ 370]    0334: 72 03 E9 D7 00                        jae p6_err
+[ 371]    0339: 03 DB                                 add bx, bx                     ; cada grupo ocupa 2 bytes
+[ 372]    033B: BA B1 0F                              lea dx, [tmp_v]
+[ 373]    033E: 03 DA                                 add bx, dx
+[ 374]    0340: 89 07                                 mov [bx], ax                   ; tmp_v[n_grupos] = grupo
+[ 375]    0342: 8B 1E 67 0F                           mov bx, [n_grupos]
+[ 376]    0346: 43                                    inc bx
+[ 377]    0347: 89 1E 67 0F                           mov [n_grupos], bx
+[ 378]        :                                       
+[ 379]    034B: 8A 04                                 mov al, [si]
+[ 380]    034D: 3C 3A                                 cmp al, ':'
+[ 381]    034F: 74 08                                 je p6_sep
+[ 382]    0351: E8 46 01                              call e_terminador
+[ 383]    0354: 74 23                                 je p6_fim                      ; acabou o endereco
+[ 384]    0356: E9 B7 00                              jmp p6_err                     ; caracter que nao pode estar aqui
+[ 385]    0359:                                       p6_sep:
+[ 386]    0359: 46                                    inc si
+[ 387]    035A: 8A 04                                 mov al, [si]
+[ 388]    035C: 3C 3A                                 cmp al, ':'
+[ 389]    035E: 75 C5                                 jne p6_loop                    ; era so um ':', ler o grupo seguinte
+[ 390]    0360: 46                                    inc si                         ; era "::"
+[ 391]    0361: A1 69 0F                              mov ax, [idx_gap]
+[ 392]    0364: 3D FF FF                              cmp ax, 0FFFFh
+[ 393]    0367: 74 03 E9 A4 00                        jne p6_err                     ; ja tinha aparecido um "::"
+[ 394]    036C: A1 67 0F                              mov ax, [n_grupos]
+[ 395]    036F: A3 69 0F                              mov [idx_gap], ax
+[ 396]    0372: E8 25 01                              call e_terminador
+[ 397]    0375: 74 02                                 je p6_fim                      ; endereco acaba em "::"
+[ 398]    0377: EB AC                                 jmp p6_loop
+[ 399]        :                                       
+[ 400]    0379:                                       p6_fim:
+[ 401]    0379: 89 36 6B 0F                           mov [sv_si], si                ; SI vai ser usado nas copias, guardar
+[ 402]    037D: 5F                                    pop di                         ; ir buscar o DI original a pilha
+[ 403]    037E: 57                                    push di
+[ 404]    037F: B8 00 00                              mov ax, 0                      ; por as 8 palavras do destino a zero
+[ 405]    0382: 8B DF                                 mov bx, di
+[ 406]    0384: B9 08 00                              mov cx, 8
+[ 407]    0387:                                       p6_zera:
+[ 408]    0387: 89 07                                 mov [bx], ax
+[ 409]    0389: 83 C3 02                              add bx, 2
+[ 410]    038C: E2 F9                                 loop p6_zera
+[ 411]        :                                       
+[ 412]    038E: A1 69 0F                              mov ax, [idx_gap]
+[ 413]    0391: 3D FF FF                              cmp ax, 0FFFFh
+[ 414]    0394: 75 1E                                 jne p6_abrev
+[ 415]        :                                       
+[ 416]    0396: A1 67 0F                              mov ax, [n_grupos]             ; sem "::" tem de haver 8 grupos
+[ 417]    0399: 3D 08 00                              cmp ax, 8
+[ 418]    039C: 75 72                                 jne p6_err
+[ 419]    039E: BE B1 0F                              lea si, [tmp_v]                ; copiar os 8 grupos tal como estao
+[ 420]    03A1: 8B DF                                 mov bx, di
+[ 421]    03A3: B9 08 00                              mov cx, 8
+[ 422]    03A6:                                       p6_copia:
+[ 423]    03A6: 8B 04                                 mov ax, [si]
+[ 424]    03A8: 89 07                                 mov [bx], ax
+[ 425]    03AA: 83 C6 02                              add si, 2
+[ 426]    03AD: 83 C3 02                              add bx, 2
+[ 427]    03B0: E2 F4                                 loop p6_copia
+[ 428]    03B2: EB 52                                 jmp p6_ok
+[ 429]        :                                       
+[ 430]    03B4:                                       p6_abrev:
+[ 431]    03B4: A1 67 0F                              mov ax, [n_grupos]             ; com "::" pode haver no maximo 7 grupos
+[ 432]    03B7: 3D 07 00                              cmp ax, 7
+[ 433]    03BA: 77 54                                 ja p6_err
+[ 434]        :                                       ; grupos antes do "::" -> inicio do destino
+[ 435]    03BC: 8B 0E 69 0F                           mov cx, [idx_gap]
+[ 436]    03C0: 83 F9 00                              cmp cx, 0
+[ 437]    03C3: 74 11                                 je p6_dir
+[ 438]    03C5: BE B1 0F                              lea si, [tmp_v]
+[ 439]    03C8: 8B DF                                 mov bx, di
+[ 440]    03CA:                                       p6_esq:
+[ 441]    03CA: 8B 04                                 mov ax, [si]
+[ 442]    03CC: 89 07                                 mov [bx], ax
+[ 443]    03CE: 83 C6 02                              add si, 2
+[ 444]    03D1: 83 C3 02                              add bx, 2
+[ 445]    03D4: E2 F4                                 loop p6_esq
+[ 446]    03D6:                                       p6_dir:
+[ 447]        :                                       ; grupos depois do "::" -> fim do destino
+[ 448]    03D6: 8B 0E 67 0F                           mov cx, [n_grupos]
+[ 449]    03DA: 2B 0E 69 0F                           sub cx, [idx_gap]              ; CX = numero de grupos depois do "::"
+[ 450]    03DE: 83 F9 00                              cmp cx, 0
+[ 451]    03E1: 74 23                                 je p6_ok
+[ 452]    03E3: A1 69 0F                              mov ax, [idx_gap]              ; origem: tmp_v + idx_gap*2
+[ 453]    03E6: 03 C0                                 add ax, ax
+[ 454]    03E8: 8B D8                                 mov bx, ax
+[ 455]    03EA: BE B1 0F                              lea si, [tmp_v]
+[ 456]    03ED: 03 F3                                 add si, bx
+[ 457]    03EF: B8 08 00                              mov ax, 8                      ; destino: DI + (8 - CX)*2
+[ 458]    03F2: 2B C1                                 sub ax, cx
+[ 459]    03F4: 03 C0                                 add ax, ax
+[ 460]    03F6: 8B DF                                 mov bx, di
+[ 461]    03F8: 03 D8                                 add bx, ax
+[ 462]    03FA:                                       p6_cdir:
+[ 463]    03FA: 8B 04                                 mov ax, [si]
+[ 464]    03FC: 89 07                                 mov [bx], ax
+[ 465]    03FE: 83 C6 02                              add si, 2
+[ 466]    0401: 83 C3 02                              add bx, 2
+[ 467]    0404: E2 F4                                 loop p6_cdir
+[ 468]    0406:                                       p6_ok:
+[ 469]    0406: 8B 36 6B 0F                           mov si, [sv_si]                ; SI volta ao fim do endereco
+[ 470]    040A: 5F                                    pop di
+[ 471]    040B: 5A                                    pop dx
+[ 472]    040C: 59                                    pop cx
+[ 473]    040D: 5B                                    pop bx
+[ 474]    040E: F8                                    clc
+[ 475]    040F: C3                                    ret
+[ 476]    0410:                                       p6_err:
+[ 477]    0410: 5F                                    pop di
+[ 478]    0411: 5A                                    pop dx
+[ 479]    0412: 59                                    pop cx
+[ 480]    0413: 5B                                    pop bx
+[ 481]    0414: F9                                    stc
+[ 482]    0415: C3                                    ret
+[ 483]        :                                       
+[ 484]        :                                       ; ---------- parse_dec3 ----------
+[ 485]        :                                       ; Le um numero decimal com 1 a 3 algarismos (usado nos octetos IPv4
+[ 486]        :                                       ; e no comprimento do prefixo).
+[ 487]        :                                       ; Entrada: SI aponta para o texto
+[ 488]        :                                       ; Saida: AX = valor; CF = 1 se nao houver algarismos ou houver mais de 3
+[ 489]    0416:                                       parse_dec3:
+[ 490]    0416: 53                                    push bx
+[ 491]    0417: 51                                    push cx
+[ 492]    0418: 52                                    push dx
+[ 493]    0419: B8 00 00                              mov ax, 0
+[ 494]    041C: B5 00                                 mov ch, 0                      ; CH conta os algarismos lidos
+[ 495]    041E:                                       pd_loop:
+[ 496]    041E: 8A 1C                                 mov bl, [si]
+[ 497]    0420: 80 FB 30                              cmp bl, '0'
+[ 498]    0423: 72 1D                                 jb pd_fim                      ; nao e algarismo -> acabou o numero
+[ 499]    0425: 80 FB 39                              cmp bl, '9'
+[ 500]    0428: 77 18                                 ja pd_fim
+[ 501]    042A: 80 FD 03                              cmp ch, 3
+[ 502]    042D: 73 1D                                 jae pd_err                     ; 4.o algarismo -> erro
+[ 503]    042F: 80 EB 30                              sub bl, '0'                    ; caracter -> valor (0 a 9)
+[ 504]    0432: B7 00                                 mov bh, 0
+[ 505]    0434: 53                                    push bx
+[ 506]    0435: BB 0A 00                              mov bx, 10
+[ 507]    0438: F7 E3                                 mul bx                         ; AX = AX * 10
+[ 508]    043A: 5B                                    pop bx
+[ 509]    043B: 03 C3                                 add ax, bx                     ; AX = AX * 10 + algarismo
+[ 510]    043D: FE C5                                 inc ch
+[ 511]    043F: 46                                    inc si
+[ 512]    0440: EB DC                                 jmp pd_loop
+[ 513]    0442:                                       pd_fim:
+[ 514]    0442: 80 FD 00                              cmp ch, 0
+[ 515]    0445: 74 05                                 je pd_err
+[ 516]    0447: 5A                                    pop dx
+[ 517]    0448: 59                                    pop cx
+[ 518]    0449: 5B                                    pop bx
+[ 519]    044A: F8                                    clc
+[ 520]    044B: C3                                    ret
+[ 521]    044C:                                       pd_err:
+[ 522]    044C: 5A                                    pop dx
+[ 523]    044D: 59                                    pop cx
+[ 524]    044E: 5B                                    pop bx
+[ 525]    044F: F9                                    stc
+[ 526]    0450: C3                                    ret
+[ 527]        :                                       
+[ 528]        :                                       ; ---------- parse_hex4 ----------
+[ 529]        :                                       ; Le um grupo hexadecimal com 1 a 4 algarismos (0-9, a-f ou A-F).
+[ 530]        :                                       ; Entrada: SI aponta para o texto
+[ 531]        :                                       ; Saida: AX = valor do grupo; CF = 1 se o grupo estiver vazio ou tiver
+[ 532]        :                                       ;        mais de 4 algarismos
+[ 533]    0451:                                       parse_hex4:
+[ 534]    0451: 53                                    push bx
+[ 535]    0452: 51                                    push cx
+[ 536]    0453: B8 00 00                              mov ax, 0
+[ 537]    0456: B5 00                                 mov ch, 0                      ; CH conta os algarismos lidos
+[ 538]    0458:                                       ph_loop:
+[ 539]    0458: 8A 1C                                 mov bl, [si]
+[ 540]    045A: 80 FB 30                              cmp bl, '0'
+[ 541]    045D: 72 2E                                 jb ph_fim
+[ 542]    045F: 80 FB 39                              cmp bl, '9'
+[ 543]    0462: 76 12                                 jbe ph_dig
+[ 544]    0464: 80 CB 20                              or bl, 20h                     ; 'A'-'F' passa a 'a'-'f'
+[ 545]    0467: 80 FB 61                              cmp bl, 'a'
+[ 546]    046A: 72 21                                 jb ph_fim
+[ 547]    046C: 80 FB 66                              cmp bl, 'f'
+[ 548]    046F: 77 1C                                 ja ph_fim
+[ 549]    0471: 80 EB 57                              sub bl, 'a'-10                 ; 'a' -> 10, ..., 'f' -> 15
+[ 550]    0474: EB 03                                 jmp ph_add
+[ 551]    0476:                                       ph_dig:
+[ 552]    0476: 80 EB 30                              sub bl, '0'                    ; '0' -> 0, ..., '9' -> 9
+[ 553]    0479:                                       ph_add:
+[ 554]    0479: 80 FD 04                              cmp ch, 4
+[ 555]    047C: 73 18                                 jae ph_err                     ; 5.o algarismo -> erro
+[ 556]    047E: B7 00                                 mov bh, 0
+[ 557]    0480: 53                                    push bx
+[ 558]    0481: B1 04                                 mov cl, 4
+[ 559]    0483: D3 E0                                 shl ax, cl                     ; AX = AX * 16
+[ 560]    0485: 5B                                    pop bx
+[ 561]    0486: 03 C3                                 add ax, bx                     ; AX = AX * 16 + algarismo
+[ 562]    0488: FE C5                                 inc ch
+[ 563]    048A: 46                                    inc si
+[ 564]    048B: EB CB                                 jmp ph_loop
+[ 565]    048D:                                       ph_fim:
+[ 566]    048D: 80 FD 00                              cmp ch, 0
+[ 567]    0490: 74 04                                 je ph_err                      ; grupo sem algarismos
+[ 568]    0492: 59                                    pop cx
+[ 569]    0493: 5B                                    pop bx
+[ 570]    0494: F8                                    clc
+[ 571]    0495: C3                                    ret
+[ 572]    0496:                                       ph_err:
+[ 573]    0496: 59                                    pop cx
+[ 574]    0497: 5B                                    pop bx
+[ 575]    0498: F9                                    stc
+[ 576]    0499: C3                                    ret
+[ 577]        :                                       
+[ 578]        :                                       ; ---------- e_terminador ----------
+[ 579]        :                                       ; Diz se o caracter em [SI] acaba um campo: 0, espaco, TAB ou '/'.
+[ 580]        :                                       ; Saida: ZF = 1 se acaba, ZF = 0 se nao (AL fica com o caracter)
+[ 581]    049A:                                       e_terminador:
+[ 582]    049A: 8A 04                                 mov al, [si]
+[ 583]    049C: 3C 00                                 cmp al, 0
+[ 584]    049E: 74 0F                                 je et_sim
+[ 585]    04A0: 3C 20                                 cmp al, ' '
+[ 586]    04A2: 74 0B                                 je et_sim
+[ 587]    04A4: 3C 09                                 cmp al, 9
+[ 588]    04A6: 74 07                                 je et_sim
+[ 589]    04A8: 3C 2F                                 cmp al, '/'
+[ 590]    04AA: 74 03                                 je et_sim
+[ 591]    04AC: 0A C0                                 or al, al                      ; AL nao e 0, por isso ZF fica a 0
+[ 592]    04AE: C3                                    ret
+[ 593]    04AF:                                       et_sim:
+[ 594]    04AF: 3A C0                                 cmp al, al                     ; comparar AL com ele proprio poe ZF a 1
+[ 595]    04B1: C3                                    ret
+[ 596]        :                                       
+[ 597]        :                                       ; ---------- salta_espacos ----------
+[ 598]        :                                       ; Avanca SI enquanto houver espacos ou TABs.
+[ 599]    04B2:                                       salta_espacos:
+[ 600]    04B2: 50                                    push ax
+[ 601]    04B3:                                       se_loop:
+[ 602]    04B3: 8A 04                                 mov al, [si]
+[ 603]    04B5: 3C 20                                 cmp al, ' '
+[ 604]    04B7: 74 06                                 je se_inc
+[ 605]    04B9: 3C 09                                 cmp al, 9
+[ 606]    04BB: 74 02                                 je se_inc
+[ 607]    04BD: 58                                    pop ax
+[ 608]    04BE: C3                                    ret
+[ 609]    04BF:                                       se_inc:
+[ 610]    04BF: 46                                    inc si
+[ 611]    04C0: EB F1                                 jmp se_loop
+[ 612]        :                                       
+[ 613]        :                                       ; ---------- masc_para_pref ----------
+[ 614]        :                                       ; Converte uma mascara no comprimento do prefixo, contando os bits a 1.
+[ 615]        :                                       ; Percorre os bits do mais significativo para o menos significativo;
+[ 616]        :                                       ; depois do primeiro 0 ja nao pode aparecer nenhum 1.
+[ 617]        :                                       ; Ex: 255.255.255.192 = 26 uns seguidos de 6 zeros -> prefixo 26
+[ 618]        :                                       ;     255.255.0.255 tem um 1 depois de um 0 -> erro
+[ 619]        :                                       ; Entrada: DI aponta para a mascara (nwords palavras)
+[ 620]        :                                       ; Saida: AX = prefixo; CF = 1 se a mascara nao for valida
+[ 621]    04C2:                                       masc_para_pref:
+[ 622]    04C2: 53                                    push bx
+[ 623]    04C3: 51                                    push cx
+[ 624]    04C4: 52                                    push dx
+[ 625]    04C5: 57                                    push di
+[ 626]    04C6: 55                                    push bp
+[ 627]    04C7: BD 00 00                              mov bp, 0                      ; BP conta os bits a 1
+[ 628]    04CA: B7 00                                 mov bh, 0                      ; BH = 1 depois de aparecer um 0
+[ 629]    04CC: 8B 16 5F 0F                           mov dx, [nwords]
+[ 630]    04D0:                                       m2p_word:
+[ 631]    04D0: 8B 05                                 mov ax, [di]
+[ 632]    04D2: 83 C7 02                              add di, 2
+[ 633]    04D5: B9 10 00                              mov cx, 16                     ; 16 bits por palavra
+[ 634]    04D8:                                       m2p_bit:
+[ 635]    04D8: D1 E0                                 shl ax, 1                      ; o bit da esquerda vai para o CF
+[ 636]    04DA: 73 08                                 jnc m2p_zero
+[ 637]    04DC: 80 FF 00                              cmp bh, 0
+[ 638]    04DF: 75 13                                 jne m2p_erro                   ; um 1 depois de um 0
+[ 639]    04E1: 45                                    inc bp
+[ 640]    04E2: EB 02                                 jmp m2p_next
+[ 641]    04E4:                                       m2p_zero:
+[ 642]    04E4: B7 01                                 mov bh, 1
+[ 643]    04E6:                                       m2p_next:
+[ 644]    04E6: E2 F0                                 loop m2p_bit
+[ 645]    04E8: 4A                                    dec dx
+[ 646]    04E9: 75 E5                                 jnz m2p_word
+[ 647]    04EB: 8B C5                                 mov ax, bp
+[ 648]    04ED: 5D                                    pop bp
+[ 649]    04EE: 5F                                    pop di
+[ 650]    04EF: 5A                                    pop dx
+[ 651]    04F0: 59                                    pop cx
+[ 652]    04F1: 5B                                    pop bx
+[ 653]    04F2: F8                                    clc
+[ 654]    04F3: C3                                    ret
+[ 655]    04F4:                                       m2p_erro:
+[ 656]    04F4: 5D                                    pop bp
+[ 657]    04F5: 5F                                    pop di
+[ 658]    04F6: 5A                                    pop dx
+[ 659]    04F7: 59                                    pop cx
+[ 660]    04F8: 5B                                    pop bx
+[ 661]    04F9: F9                                    stc
+[ 662]    04FA: C3                                    ret
+[ 663]        :                                       
+[ 664]        :                                       ; ---------- constroi_mascara ----------
+[ 665]        :                                       ; Calcula a mascara a partir do prefixo, palavra a palavra.
+[ 666]        :                                       ; BX comeca com o prefixo e desce 16 em cada palavra:
+[ 667]        :                                       ;   BX >= 16      -> palavra toda a 1 (0FFFFh)
+[ 668]        :                                       ;   BX <= 0       -> palavra toda a 0
+[ 669]        :                                       ;   BX de 1 a 15  -> 0FFFFh deslocado (16 - BX) bits para a esquerda
+[ 670]        :                                       ; Ex: /73 em IPv6 -> 4 palavras 0FFFFh, depois 0FF80h (9 bits), depois 0
+[ 671]    04FB:                                       constroi_mascara:
+[ 672]    04FB: 50                                    push ax
+[ 673]    04FC: 53                                    push bx
+[ 674]    04FD: 51                                    push cx
+[ 675]    04FE: 52                                    push dx
+[ 676]    04FF: 57                                    push di
+[ 677]    0500: BF 81 0F                              lea di, [mask_v]
+[ 678]    0503: 8B 16 5F 0F                           mov dx, [nwords]               ; DX = palavras que faltam
+[ 679]    0507: 8B 1E 61 0F                           mov bx, [prefixo]              ; BX = bits a 1 que faltam por
+[ 680]    050B:                                       cm_loop:
+[ 681]    050B: B8 00 00                              mov ax, 0
+[ 682]    050E: 83 FB 00                              cmp bx, 0
+[ 683]    0511: 7E 13                                 jle cm_store
+[ 684]    0513: 83 FB 10                              cmp bx, 16
+[ 685]    0516: 7D 0B                                 jge cm_cheio
+[ 686]    0518: B1 10                                 mov cl, 16
+[ 687]    051A: 2A CB                                 sub cl, bl                     ; CL = numero de bits a 0
+[ 688]    051C: B8 FF FF                              mov ax, 0FFFFh
+[ 689]    051F: D3 E0                                 shl ax, cl
+[ 690]    0521: EB 03                                 jmp cm_store
+[ 691]    0523:                                       cm_cheio:
+[ 692]    0523: B8 FF FF                              mov ax, 0FFFFh
+[ 693]    0526:                                       cm_store:
+[ 694]    0526: 89 05                                 mov [di], ax
+[ 695]    0528: 83 C7 02                              add di, 2
+[ 696]    052B: 83 EB 10                              sub bx, 16
+[ 697]    052E: 4A                                    dec dx
+[ 698]    052F: 75 DA                                 jnz cm_loop
+[ 699]    0531: 5F                                    pop di
+[ 700]    0532: 5A                                    pop dx
+[ 701]    0533: 59                                    pop cx
+[ 702]    0534: 5B                                    pop bx
+[ 703]    0535: 58                                    pop ax
+[ 704]    0536: C3                                    ret
+[ 705]        :                                       
+[ 706]        :                                       ; ---------- calcula ----------
+[ 707]        :                                       ; rede = endereco AND mascara
+[ 708]        :                                       ; fim  = rede OR (NOT mascara)   (no IPv4 e o broadcast)
+[ 709]        :                                       ; Como o AND, o OR e o NOT nao passam nada de um bit para o outro,
+[ 710]        :                                       ; pode fazer-se palavra a palavra, tanto para 2 como para 8 palavras.
+[ 711]    0537:                                       calcula:
+[ 712]    0537: 50                                    push ax
+[ 713]    0538: 53                                    push bx
+[ 714]    0539: 51                                    push cx
+[ 715]    053A: 56                                    push si
+[ 716]    053B: 57                                    push di
+[ 717]    053C: BE 71 0F                              lea si, [addr_v]
+[ 718]    053F: BF 81 0F                              lea di, [mask_v]
+[ 719]    0542: BB 91 0F                              lea bx, [net_v]
+[ 720]    0545: 8B 0E 5F 0F                           mov cx, [nwords]
+[ 721]    0549:                                       calc_and:
+[ 722]    0549: 8B 04                                 mov ax, [si]
+[ 723]    054B: 23 05                                 and ax, [di]
+[ 724]    054D: 89 07                                 mov [bx], ax                   ; net_v[i] = addr_v[i] AND mask_v[i]
+[ 725]    054F: 83 C6 02                              add si, 2
+[ 726]    0552: 83 C7 02                              add di, 2
+[ 727]    0555: 83 C3 02                              add bx, 2
+[ 728]    0558: E2 EF                                 loop calc_and
+[ 729]        :                                       
+[ 730]    055A: BE 91 0F                              lea si, [net_v]
+[ 731]    055D: BF 81 0F                              lea di, [mask_v]
+[ 732]    0560: BB A1 0F                              lea bx, [bc_v]
+[ 733]    0563: 8B 0E 5F 0F                           mov cx, [nwords]
+[ 734]    0567:                                       calc_or:
+[ 735]    0567: 8B 05                                 mov ax, [di]
+[ 736]    0569: F7 D0                                 not ax
+[ 737]    056B: 0B 04                                 or ax, [si]
+[ 738]    056D: 89 07                                 mov [bx], ax                   ; bc_v[i] = net_v[i] OR NOT mask_v[i]
+[ 739]    056F: 83 C6 02                              add si, 2
+[ 740]    0572: 83 C7 02                              add di, 2
+[ 741]    0575: 83 C3 02                              add bx, 2
+[ 742]    0578: E2 ED                                 loop calc_or
+[ 743]    057A: 5F                                    pop di
+[ 744]    057B: 5E                                    pop si
+[ 745]    057C: 59                                    pop cx
+[ 746]    057D: 5B                                    pop bx
+[ 747]    057E: 58                                    pop ax
+[ 748]    057F: C3                                    ret
+[ 749]        :                                       
+[ 750]        :                                       ; ---------- inc32 e dec32 ----------
+[ 751]        :                                       ; Somam ou subtraem 1 a um valor de 32 bits ([DI] = parte alta,
+[ 752]        :                                       ; [DI+2] = parte baixa). Comeca-se pela parte baixa; so se mexe na
+[ 753]        :                                       ; parte alta se houver transporte (ex: 0000FFFFh + 1 = 00010000h).
+[ 754]    0580:                                       inc32:
+[ 755]    0580: 50                                    push ax
+[ 756]    0581: 8B 45 02                              mov ax, [di+2]
+[ 757]    0584: 05 01 00                              add ax, 1
+[ 758]    0587: 89 45 02                              mov [di+2], ax
+[ 759]    058A: 73 07                                 jnc inc32_fim                  ; sem transporte, a parte alta nao muda
+[ 760]    058C: 8B 05                                 mov ax, [di]
+[ 761]    058E: 05 01 00                              add ax, 1
+[ 762]    0591: 89 05                                 mov [di], ax
+[ 763]    0593:                                       inc32_fim:
+[ 764]    0593: 58                                    pop ax
+[ 765]    0594: C3                                    ret
+[ 766]        :                                       
+[ 767]    0595:                                       dec32:
+[ 768]    0595: 50                                    push ax
+[ 769]    0596: 8B 45 02                              mov ax, [di+2]
+[ 770]    0599: 2D 01 00                              sub ax, 1
+[ 771]    059C: 89 45 02                              mov [di+2], ax
+[ 772]    059F: 73 07                                 jnc dec32_fim                  ; sem emprestimo, a parte alta nao muda
+[ 773]    05A1: 8B 05                                 mov ax, [di]
+[ 774]    05A3: 2D 01 00                              sub ax, 1
+[ 775]    05A6: 89 05                                 mov [di], ax
+[ 776]    05A8:                                       dec32_fim:
+[ 777]    05A8: 58                                    pop ax
+[ 778]    05A9: C3                                    ret
+[ 779]        :                                       
+[ 780]        :                                       ; ---------- copia32 ----------
+[ 781]        :                                       ; Copia um valor de 32 bits de [SI] para [DI].
+[ 782]    05AA:                                       copia32:
+[ 783]    05AA: 50                                    push ax
+[ 784]    05AB: 8B 04                                 mov ax, [si]
+[ 785]    05AD: 89 05                                 mov [di], ax
+[ 786]    05AF: 8B 44 02                              mov ax, [si+2]
+[ 787]    05B2: 89 45 02                              mov [di+2], ax
+[ 788]    05B5: 58                                    pop ax
+[ 789]    05B6: C3                                    ret
+[ 790]        :                                       
+[ 791]        :                                       ; ---------- imprime_resultado ----------
+[ 792]        :                                       ; Mostra o protocolo, o formato, o endereco escrito, o prefixo, a mascara
+[ 793]        :                                       ; e os resultados (diferentes para IPv4 e IPv6).
+[ 794]    05B7:                                       imprime_resultado:
+[ 795]    05B7: E8 77 03                              call nova_linha
+[ 796]    05BA: BA 88 0B                              lea dx, [msg_proto]
+[ 797]    05BD: E8 6A 03                              call imp_str
+[ 798]    05C0: A0 59 0F                              mov al, [is_v6]
+[ 799]    05C3: 3C 00                                 cmp al, 0
+[ 800]    05C5: 74 05                                 je ir_p4
+[ 801]    05C7: BA F6 0C                              lea dx, [txt_ipv6]
+[ 802]    05CA: EB 03                                 jmp ir_p_show
+[ 803]    05CC:                                       ir_p4:
+[ 804]    05CC: BA E7 0C                              lea dx, [txt_ipv4]
+[ 805]    05CF:                                       ir_p_show:
+[ 806]    05CF: E8 58 03                              call imp_str
+[ 807]    05D2: E8 5C 03                              call nova_linha
+[ 808]        :                                       
+[ 809]    05D5: BA A1 0B                              lea dx, [msg_formato]
+[ 810]    05D8: E8 4F 03                              call imp_str
+[ 811]    05DB: A0 5A 0F                              mov al, [fmt_id]
+[ 812]    05DE: 3C 01                                 cmp al, 1
+[ 813]    05E0: 75 05                                 jne ir_f2
+[ 814]    05E2: BA 06 0D                              lea dx, [txt_fmt1]             ; formato 1: CIDR
+[ 815]    05E5: EB 18                                 jmp ir_f_show
+[ 816]    05E7:                                       ir_f2:
+[ 817]    05E7: 3C 02                                 cmp al, 2
+[ 818]    05E9: 75 11                                 jne ir_f3
+[ 819]    05EB: A0 59 0F                              mov al, [is_v6]                ; formato 2: o texto depende do protocolo
+[ 820]    05EE: 3C 00                                 cmp al, 0
+[ 821]    05F0: 74 05                                 je ir_f2a
+[ 822]    05F2: BA 3F 0D                              lea dx, [txt_fmt2b]
+[ 823]    05F5: EB 08                                 jmp ir_f_show
+[ 824]    05F7:                                       ir_f2a:
+[ 825]    05F7: BA 1E 0D                              lea dx, [txt_fmt2a]
+[ 826]    05FA: EB 03                                 jmp ir_f_show
+[ 827]    05FC:                                       ir_f3:
+[ 828]    05FC: BA 5E 0D                              lea dx, [txt_fmt3]             ; formato 3: endereco + comprimento
+[ 829]    05FF:                                       ir_f_show:
+[ 830]    05FF: E8 28 03                              call imp_str
+[ 831]    0602: E8 2C 03                              call nova_linha
+[ 832]        :                                       
+[ 833]    0605: BA BA 0B                              lea dx, [msg_endr]             ; endereco tal como o utilizador escreveu
+[ 834]    0608: E8 1F 03                              call imp_str
+[ 835]    060B: 8B 1E 63 0F                           mov bx, [addr_ini]
+[ 836]    060F: 8B 0E 65 0F                           mov cx, [addr_len]
+[ 837]    0613: E8 B3 02                              call imp_bloco
+[ 838]    0616: E8 18 03                              call nova_linha
+[ 839]        :                                       
+[ 840]    0619: BA EC 0B                              lea dx, [msg_pref]
+[ 841]    061C: E8 0B 03                              call imp_str
+[ 842]    061F: B0 2F                                 mov al, '/'
+[ 843]    0621: E8 F7 02                              call imp_car
+[ 844]    0624: A1 61 0F                              mov ax, [prefixo]
+[ 845]    0627: E8 4D 02                              call imp_dec16
+[ 846]    062A: E8 04 03                              call nova_linha
+[ 847]        :                                       
+[ 848]    062D: BA 05 0C                              lea dx, [msg_masc]
+[ 849]    0630: E8 F7 02                              call imp_str
+[ 850]    0633: BF 81 0F                              lea di, [mask_v]
+[ 851]    0636: E8 F2 00                              call imp_valor
+[ 852]    0639: E8 F5 02                              call nova_linha
+[ 853]        :                                       
+[ 854]    063C: A0 59 0F                              mov al, [is_v6]
+[ 855]    063F: 3C 00                                 cmp al, 0
+[ 856]    0641: 74 03 E9 8A 00                        jne ir_v6
+[ 857]        :                                       
+[ 858]        :                                       ; resultados IPv4
+[ 859]    0646: BA 1E 0C                              lea dx, [msg_rede]
+[ 860]    0649: E8 DE 02                              call imp_str
+[ 861]    064C: BF 91 0F                              lea di, [net_v]
+[ 862]    064F: E8 E8 00                              call imprime_v4
+[ 863]    0652: E8 DC 02                              call nova_linha
+[ 864]        :                                       
+[ 865]    0655: BA 37 0C                              lea dx, [msg_bcast]
+[ 866]    0658: E8 CF 02                              call imp_str
+[ 867]    065B: BF A1 0F                              lea di, [bc_v]
+[ 868]    065E: E8 D9 00                              call imprime_v4
+[ 869]    0661: E8 CD 02                              call nova_linha
+[ 870]        :                                       
+[ 871]    0664: BA 4F 0C                              lea dx, [msg_h1]               ; primeiro host = rede + 1
+[ 872]    0667: E8 C0 02                              call imp_str
+[ 873]    066A: BE 91 0F                              lea si, [net_v]
+[ 874]    066D: BF C1 0F                              lea di, [aux_v]
+[ 875]    0670: E8 37 FF                              call copia32
+[ 876]    0673: E8 0A FF                              call inc32
+[ 877]    0676: BF C1 0F                              lea di, [aux_v]
+[ 878]    0679: E8 BE 00                              call imprime_v4
+[ 879]    067C: E8 B2 02                              call nova_linha
+[ 880]        :                                       
+[ 881]    067F: BA 68 0C                              lea dx, [msg_h2]               ; ultimo host = broadcast - 1
+[ 882]    0682: E8 A5 02                              call imp_str
+[ 883]    0685: BE A1 0F                              lea si, [bc_v]
+[ 884]    0688: BF C1 0F                              lea di, [aux_v]
+[ 885]    068B: E8 1C FF                              call copia32
+[ 886]    068E: E8 04 FF                              call dec32
+[ 887]    0691: BF C1 0F                              lea di, [aux_v]
+[ 888]    0694: E8 A3 00                              call imprime_v4
+[ 889]    0697: E8 97 02                              call nova_linha
+[ 890]        :                                       
+[ 891]        :                                       ; hosts = 2^(32 - prefixo) - 2, calculado em DX:AX (32 bits)
+[ 892]    069A: BA 81 0C                              lea dx, [msg_nhosts]
+[ 893]    069D: E8 8A 02                              call imp_str
+[ 894]    06A0: B8 20 00                              mov ax, 32
+[ 895]    06A3: 2B 06 61 0F                           sub ax, [prefixo]
+[ 896]    06A7: 8B C8                                 mov cx, ax                     ; CX = bits de host (2 a 31)
+[ 897]    06A9: BA 00 00                              mov dx, 0
+[ 898]    06AC: B8 01 00                              mov ax, 1
+[ 899]    06AF: 83 F9 10                              cmp cx, 16
+[ 900]    06B2: 72 0D                                 jb ir_pot_baixo
+[ 901]    06B4: 83 E9 10                              sub cx, 16                     ; 2^16 ou mais: o 1 vai para a parte alta
+[ 902]    06B7: BA 01 00                              mov dx, 1
+[ 903]    06BA: B8 00 00                              mov ax, 0
+[ 904]    06BD: D3 E2                                 shl dx, cl
+[ 905]    06BF: EB 02                                 jmp ir_pot_fim
+[ 906]    06C1:                                       ir_pot_baixo:
+[ 907]    06C1: D3 E0                                 shl ax, cl                     ; menos de 2^16: so a parte baixa
+[ 908]    06C3:                                       ir_pot_fim:
+[ 909]    06C3: 2D 02 00                              sub ax, 2                      ; DX:AX = DX:AX - 2 (SBB leva o emprestimo
+[ 910]    06C6: 83 DA 00                              sbb dx, 0                      ; da parte baixa para a alta)
+[ 911]    06C9: E8 CE 01                              call imp_dec32
+[ 912]    06CC: E8 62 02                              call nova_linha
+[ 913]    06CF: C3                                    ret
+[ 914]        :                                       
+[ 915]        :                                       ; resultados IPv6
+[ 916]    06D0:                                       ir_v6:
+[ 917]    06D0: BA D3 0B                              lea dx, [msg_norm]             ; endereco escrito na forma abreviada
+[ 918]    06D3: E8 54 02                              call imp_str
+[ 919]    06D6: BF 71 0F                              lea di, [addr_v]
+[ 920]    06D9: E8 8B 00                              call imprime_v6
+[ 921]    06DC: E8 52 02                              call nova_linha
+[ 922]        :                                       
+[ 923]    06DF: BA 1E 0C                              lea dx, [msg_rede]             ; rede com o prefixo, ex: 2001:db8::/32
+[ 924]    06E2: E8 45 02                              call imp_str
+[ 925]    06E5: BF 91 0F                              lea di, [net_v]
+[ 926]    06E8: E8 7C 00                              call imprime_v6
+[ 927]    06EB: B0 2F                                 mov al, '/'
+[ 928]    06ED: E8 2B 02                              call imp_car
+[ 929]    06F0: A1 61 0F                              mov ax, [prefixo]
+[ 930]    06F3: E8 81 01                              call imp_dec16
+[ 931]    06F6: E8 38 02                              call nova_linha
+[ 932]        :                                       
+[ 933]    06F9: BA 9A 0C                              lea dx, [msg_prim6]            ; no IPv6 o primeiro endereco e a rede
+[ 934]    06FC: E8 2B 02                              call imp_str
+[ 935]    06FF: BF 91 0F                              lea di, [net_v]
+[ 936]    0702: E8 62 00                              call imprime_v6
+[ 937]    0705: E8 29 02                              call nova_linha
+[ 938]        :                                       
+[ 939]    0708: BA B3 0C                              lea dx, [msg_ult6]
+[ 940]    070B: E8 1C 02                              call imp_str
+[ 941]    070E: BF A1 0F                              lea di, [bc_v]
+[ 942]    0711: E8 53 00                              call imprime_v6
+[ 943]    0714: E8 1A 02                              call nova_linha
+[ 944]        :                                       
+[ 945]    0717: BA CC 0C                              lea dx, [msg_num6]             ; numero de enderecos = 2^(128 - prefixo)
+[ 946]    071A: E8 0D 02                              call imp_str
+[ 947]    071D: B8 80 00                              mov ax, 128
+[ 948]    0720: 2B 06 61 0F                           sub ax, [prefixo]
+[ 949]    0724: E8 50 01                              call imp_dec16
+[ 950]    0727: E8 07 02                              call nova_linha
+[ 951]    072A: C3                                    ret
+[ 952]        :                                       
+[ 953]        :                                       ; ---------- imp_valor ----------
+[ 954]        :                                       ; Escreve o vetor apontado por DI em IPv4 ou IPv6, conforme is_v6.
+[ 955]    072B:                                       imp_valor:
+[ 956]    072B: A0 59 0F                              mov al, [is_v6]
+[ 957]    072E: 3C 00                                 cmp al, 0
+[ 958]    0730: 74 04                                 je iv_4
+[ 959]    0732: E8 32 00                              call imprime_v6
+[ 960]    0735: C3                                    ret
+[ 961]    0736:                                       iv_4:
+[ 962]    0736: E8 01 00                              call imprime_v4
+[ 963]    0739: C3                                    ret
+[ 964]        :                                       
+[ 965]        :                                       ; ---------- imprime_v4 ----------
+[ 966]        :                                       ; Escreve 2 palavras como A.B.C.D (a parte alta de cada palavra e o
+[ 967]        :                                       ; primeiro octeto e a parte baixa e o segundo).
+[ 968]    073A:                                       imprime_v4:
+[ 969]    073A: 50                                    push ax
+[ 970]    073B: 53                                    push bx
+[ 971]    073C: 8B 1D                                 mov bx, [di]                   ; BH = A, BL = B
+[ 972]    073E: 8A C7                                 mov al, bh
+[ 973]    0740: E8 12 01                              call imp_dec8
+[ 974]    0743: B0 2E                                 mov al, '.'
+[ 975]    0745: E8 D3 01                              call imp_car
+[ 976]    0748: 8A C3                                 mov al, bl
+[ 977]    074A: E8 08 01                              call imp_dec8
+[ 978]    074D: B0 2E                                 mov al, '.'
+[ 979]    074F: E8 C9 01                              call imp_car
+[ 980]    0752: 8B 5D 02                              mov bx, [di+2]                 ; BH = C, BL = D
+[ 981]    0755: 8A C7                                 mov al, bh
+[ 982]    0757: E8 FB 00                              call imp_dec8
+[ 983]    075A: B0 2E                                 mov al, '.'
+[ 984]    075C: E8 BC 01                              call imp_car
+[ 985]    075F: 8A C3                                 mov al, bl
+[ 986]    0761: E8 F1 00                              call imp_dec8
+[ 987]    0764: 5B                                    pop bx
+[ 988]    0765: 58                                    pop ax
+[ 989]    0766: C3                                    ret
+[ 990]        :                                       
+[ 991]        :                                       ; ---------- imprime_v6 ----------
+[ 992]        :                                       ; Escreve 8 palavras em IPv6 abreviado:
+[ 993]        :                                       ;  1) procura a maior sequencia de grupos a zero (bi = inicio, bn = tamanho)
+[ 994]        :                                       ;  2) se tiver 2 ou mais grupos, troca-a por "::"
+[ 995]        :                                       ;  3) os grupos sao escritos em minusculas e sem zeros a esquerda
+[ 996]        :                                       ; Ex: 2001 0db8 0000 0000 0000 0000 0000 0001 -> 2001:db8::1
+[ 997]    0767:                                       imprime_v6:
+[ 998]    0767: 50                                    push ax
+[ 999]    0768: 53                                    push bx
+[1000]    0769: 51                                    push cx
+[1001]    076A: 52                                    push dx
+[1002]    076B: B8 FF FF                              mov ax, 0FFFFh
+[1003]    076E: A3 6D 0F                              mov [bi], ax                   ; ainda nao ha sequencia de zeros
+[1004]    0771: B8 00 00                              mov ax, 0
+[1005]    0774: A3 6F 0F                              mov [bn], ax
+[1006]    0777: B9 00 00                              mov cx, 0                      ; CX = grupo atual (0 a 7)
+[1007]    077A:                                       v6f_loop:
+[1008]    077A: 83 F9 08                              cmp cx, 8
+[1009]    077D: 73 3C                                 jae v6f_fim
+[1010]    077F: 8B D9                                 mov bx, cx
+[1011]    0781: 03 DB                                 add bx, bx
+[1012]    0783: 03 DF                                 add bx, di
+[1013]    0785: 8B 07                                 mov ax, [bx]
+[1014]    0787: 3D 00 00                              cmp ax, 0
+[1015]    078A: 75 2C                                 jne v6f_prox
+[1016]    078C: 8B D1                                 mov dx, cx                     ; contar os zeros seguidos a partir de CX
+[1017]    078E:                                       v6f_cnt:
+[1018]    078E: 83 FA 08                              cmp dx, 8
+[1019]    0791: 73 10                                 jae v6f_cnt_fim
+[1020]    0793: 8B DA                                 mov bx, dx
+[1021]    0795: 03 DB                                 add bx, bx
+[1022]    0797: 03 DF                                 add bx, di
+[1023]    0799: 8B 07                                 mov ax, [bx]
+[1024]    079B: 3D 00 00                              cmp ax, 0
+[1025]    079E: 75 03                                 jne v6f_cnt_fim
+[1026]    07A0: 42                                    inc dx
+[1027]    07A1: EB EB                                 jmp v6f_cnt
+[1028]    07A3:                                       v6f_cnt_fim:
+[1029]    07A3: 8B C2                                 mov ax, dx
+[1030]    07A5: 2B C1                                 sub ax, cx                     ; AX = tamanho desta sequencia
+[1031]    07A7: 3B 06 6F 0F                           cmp ax, [bn]
+[1032]    07AB: 76 07                                 jbe v6f_salta                  ; nao e maior que a que ja havia
+[1033]    07AD: A3 6F 0F                              mov [bn], ax
+[1034]    07B0: 89 0E 6D 0F                           mov [bi], cx
+[1035]    07B4:                                       v6f_salta:
+[1036]    07B4: 8B CA                                 mov cx, dx                     ; continuar depois da sequencia
+[1037]    07B6: EB C2                                 jmp v6f_loop
+[1038]    07B8:                                       v6f_prox:
+[1039]    07B8: 41                                    inc cx
+[1040]    07B9: EB BF                                 jmp v6f_loop
+[1041]    07BB:                                       v6f_fim:
+[1042]    07BB: A1 6F 0F                              mov ax, [bn]                   ; um grupo a zero sozinho nao se abrevia
+[1043]    07BE: 3D 02 00                              cmp ax, 2
+[1044]    07C1: 73 06                                 jae v6p_ini
+[1045]    07C3: B8 FF FF                              mov ax, 0FFFFh
+[1046]    07C6: A3 6D 0F                              mov [bi], ax
+[1047]        :                                       
+[1048]    07C9:                                       v6p_ini:
+[1049]    07C9: B9 00 00                              mov cx, 0
+[1050]    07CC:                                       v6p_loop:
+[1051]    07CC: 83 F9 08                              cmp cx, 8
+[1052]    07CF: 73 42                                 jae v6p_fim
+[1053]    07D1: A1 6D 0F                              mov ax, [bi]
+[1054]    07D4: 3B C1                                 cmp ax, cx
+[1055]    07D6: 75 11                                 jne v6p_normal
+[1056]    07D8: B0 3A                                 mov al, ':'                    ; inicio da sequencia: escrever "::"
+[1057]    07DA: E8 3E 01                              call imp_car
+[1058]    07DD: B0 3A                                 mov al, ':'
+[1059]    07DF: E8 39 01                              call imp_car
+[1060]    07E2: A1 6F 0F                              mov ax, [bn]
+[1061]    07E5: 03 C8                                 add cx, ax                     ; e saltar os grupos a zero
+[1062]    07E7: EB E3                                 jmp v6p_loop
+[1063]    07E9:                                       v6p_normal:
+[1064]        :                                       ; o ':' antes do grupo nao se escreve no 1.o grupo nem logo a
+[1065]        :                                       ; seguir ao "::"
+[1066]    07E9: 83 F9 00                              cmp cx, 0
+[1067]    07EC: 74 17                                 je v6p_sem_sep
+[1068]    07EE: A1 6D 0F                              mov ax, [bi]
+[1069]    07F1: 3D FF FF                              cmp ax, 0FFFFh
+[1070]    07F4: 74 0A                                 je v6p_sep
+[1071]    07F6: 8B 1E 6F 0F                           mov bx, [bn]
+[1072]    07FA: 03 C3                                 add ax, bx
+[1073]    07FC: 3B C1                                 cmp ax, cx
+[1074]    07FE: 74 05                                 je v6p_sem_sep
+[1075]    0800:                                       v6p_sep:
+[1076]    0800: B0 3A                                 mov al, ':'
+[1077]    0802: E8 16 01                              call imp_car
+[1078]    0805:                                       v6p_sem_sep:
+[1079]    0805: 8B D9                                 mov bx, cx
+[1080]    0807: 03 DB                                 add bx, bx
+[1081]    0809: 03 DF                                 add bx, di
+[1082]    080B: 8B 07                                 mov ax, [bx]
+[1083]    080D: E8 08 00                              call imp_hex_grupo
+[1084]    0810: 41                                    inc cx
+[1085]    0811: EB B9                                 jmp v6p_loop
+[1086]    0813:                                       v6p_fim:
+[1087]    0813: 5A                                    pop dx
+[1088]    0814: 59                                    pop cx
+[1089]    0815: 5B                                    pop bx
+[1090]    0816: 58                                    pop ax
+[1091]    0817: C3                                    ret
+[1092]        :                                       
+[1093]        :                                       ; ---------- imp_hex_grupo ----------
+[1094]        :                                       ; Escreve AX em hexadecimal sem os zeros a esquerda (0db8 -> db8).
+[1095]        :                                       ; Se AX = 0 escreve so "0".
+[1096]    0818:                                       imp_hex_grupo:
+[1097]    0818: 50                                    push ax
+[1098]    0819: 53                                    push bx
+[1099]    081A: 51                                    push cx
+[1100]    081B: 52                                    push dx
+[1101]    081C: 8B D0                                 mov dx, ax
+[1102]    081E: B3 00                                 mov bl, 0                      ; BL = 1 depois de escrever um algarismo
+[1103]    0820: B9 04 00                              mov cx, 4                      ; 4 algarismos hex por grupo
+[1104]    0823:                                       ihg_loop:
+[1105]    0823: 51                                    push cx
+[1106]    0824: B1 04                                 mov cl, 4
+[1107]    0826: D3 C2                                 rol dx, cl                     ; o algarismo seguinte fica nos bits 0-3
+[1108]    0828: 59                                    pop cx
+[1109]    0829: 8B C2                                 mov ax, dx
+[1110]    082B: 25 0F 00                              and ax, 0Fh
+[1111]    082E: 3D 00 00                              cmp ax, 0
+[1112]    0831: 75 0C                                 jne ihg_imp
+[1113]    0833: 80 FB 00                              cmp bl, 0
+[1114]    0836: 75 07                                 jne ihg_imp                    ; zero no meio do numero: escreve-se
+[1115]    0838: 83 F9 01                              cmp cx, 1
+[1116]    083B: 74 02                                 je ihg_imp                     ; ultimo algarismo: escreve-se mesmo a 0
+[1117]    083D: EB 0F                                 jmp ihg_prox                   ; zero a esquerda: nao se escreve
+[1118]    083F:                                       ihg_imp:
+[1119]    083F: B3 01                                 mov bl, 1
+[1120]    0841: 3C 0A                                 cmp al, 10
+[1121]    0843: 72 04                                 jb ihg_dec
+[1122]    0845: 04 57                                 add al, 'a'-10                 ; 10 a 15 -> 'a' a 'f'
+[1123]    0847: EB 02                                 jmp ihg_car
+[1124]    0849:                                       ihg_dec:
+[1125]    0849: 04 30                                 add al, '0'                    ; 0 a 9 -> '0' a '9'
+[1126]    084B:                                       ihg_car:
+[1127]    084B: E8 CD 00                              call imp_car
+[1128]    084E:                                       ihg_prox:
+[1129]    084E: E2 D3                                 loop ihg_loop
+[1130]    0850: 5A                                    pop dx
+[1131]    0851: 59                                    pop cx
+[1132]    0852: 5B                                    pop bx
+[1133]    0853: 58                                    pop ax
+[1134]    0854: C3                                    ret
+[1135]        :                                       
+[1136]        :                                       ; ---------- imp_dec8 ----------
+[1137]        :                                       ; Escreve AL (0 a 255) em decimal. Divide por 10 e guarda os restos na
+[1138]        :                                       ; pilha; como saem ao contrario, ficam pela ordem certa ao escrever.
+[1139]    0855:                                       imp_dec8:
+[1140]    0855: 50                                    push ax
+[1141]    0856: 53                                    push bx
+[1142]    0857: 51                                    push cx
+[1143]    0858: 52                                    push dx
+[1144]    0859: B3 0A                                 mov bl, 10
+[1145]    085B: B9 00 00                              mov cx, 0                      ; CX conta os algarismos
+[1146]    085E:                                       id8_loop:
+[1147]    085E: B4 00                                 mov ah, 0
+[1148]    0860: F6 F3                                 div bl                         ; AL = AX / 10, AH = resto
+[1149]    0862: 50                                    push ax
+[1150]    0863: 41                                    inc cx
+[1151]    0864: 3C 00                                 cmp al, 0
+[1152]    0866: 75 F6                                 jne id8_loop
+[1153]    0868:                                       id8_out:
+[1154]    0868: 58                                    pop ax
+[1155]    0869: 8A C4                                 mov al, ah                     ; o algarismo e o resto
+[1156]    086B: 04 30                                 add al, '0'
+[1157]    086D: E8 AB 00                              call imp_car
+[1158]    0870: E2 F6                                 loop id8_out
+[1159]    0872: 5A                                    pop dx
+[1160]    0873: 59                                    pop cx
+[1161]    0874: 5B                                    pop bx
+[1162]    0875: 58                                    pop ax
+[1163]    0876: C3                                    ret
+[1164]        :                                       
+[1165]        :                                       ; ---------- imp_dec16 ----------
+[1166]        :                                       ; Escreve AX (0 a 65535) em decimal, da mesma forma que imp_dec8.
+[1167]    0877:                                       imp_dec16:
+[1168]    0877: 50                                    push ax
+[1169]    0878: 53                                    push bx
+[1170]    0879: 51                                    push cx
+[1171]    087A: 52                                    push dx
+[1172]    087B: BB 0A 00                              mov bx, 10
+[1173]    087E: B9 00 00                              mov cx, 0
+[1174]    0881:                                       i16_loop:
+[1175]    0881: BA 00 00                              mov dx, 0
+[1176]    0884: F7 F3                                 div bx                         ; AX = DX:AX / 10, DX = resto
+[1177]    0886: 52                                    push dx
+[1178]    0887: 41                                    inc cx
+[1179]    0888: 3D 00 00                              cmp ax, 0
+[1180]    088B: 75 F4                                 jne i16_loop
+[1181]    088D:                                       i16_out:
+[1182]    088D: 58                                    pop ax
+[1183]    088E: 04 30                                 add al, '0'
+[1184]    0890: E8 88 00                              call imp_car
+[1185]    0893: E2 F8                                 loop i16_out
+[1186]    0895: 5A                                    pop dx
+[1187]    0896: 59                                    pop cx
+[1188]    0897: 5B                                    pop bx
+[1189]    0898: 58                                    pop ax
+[1190]    0899: C3                                    ret
+[1191]        :                                       
+[1192]        :                                       ; ---------- imp_dec32 ----------
+[1193]        :                                       ; Escreve DX:AX (32 bits) em decimal. O DIV de 16 bits so da um
+[1194]        :                                       ; quociente de 16 bits, por isso divide-se por 10 em duas partes:
+[1195]        :                                       ; primeiro a parte alta, e o resto dessa divisao junta-se a parte baixa
+[1196]        :                                       ; para a segunda divisao (como na divisao a mao).
+[1197]    089A:                                       imp_dec32:
+[1198]    089A: 50                                    push ax
+[1199]    089B: 53                                    push bx
+[1200]    089C: 51                                    push cx
+[1201]    089D: 52                                    push dx
+[1202]    089E: 55                                    push bp
+[1203]    089F: BD 0A 00                              mov bp, 10
+[1204]    08A2: B9 00 00                              mov cx, 0
+[1205]    08A5:                                       i32_loop:
+[1206]    08A5: 8B D8                                 mov bx, ax                     ; BX = parte baixa
+[1207]    08A7: 8B C2                                 mov ax, dx                     ; AX = parte alta
+[1208]    08A9: BA 00 00                              mov dx, 0
+[1209]    08AC: F7 F5                                 div bp                         ; AX = alta / 10, DX = resto
+[1210]    08AE: 93                                    xchg ax, bx                    ; BX = quociente alto, AX = parte baixa
+[1211]    08AF: F7 F5                                 div bp                         ; (resto:baixa) / 10 -> AX, resto em DX
+[1212]    08B1: 52                                    push dx                        ; DX e o algarismo
+[1213]    08B2: 41                                    inc cx
+[1214]    08B3: 8B D3                                 mov dx, bx                     ; DX:AX = quociente completo
+[1215]    08B5: 8B DA                                 mov bx, dx
+[1216]    08B7: 0B D8                                 or bx, ax
+[1217]    08B9: 75 EA                                 jnz i32_loop                   ; repetir enquanto nao for 0
+[1218]    08BB:                                       i32_out:
+[1219]    08BB: 58                                    pop ax
+[1220]    08BC: 04 30                                 add al, '0'
+[1221]    08BE: E8 5A 00                              call imp_car
+[1222]    08C1: E2 F8                                 loop i32_out
+[1223]    08C3: 5D                                    pop bp
+[1224]    08C4: 5A                                    pop dx
+[1225]    08C5: 59                                    pop cx
+[1226]    08C6: 5B                                    pop bx
+[1227]    08C7: 58                                    pop ax
+[1228]    08C8: C3                                    ret
+[1229]        :                                       
+[1230]        :                                       ; ---------- imp_bloco ----------
+[1231]        :                                       ; Escreve CX caracteres a partir de [BX].
+[1232]    08C9:                                       imp_bloco:
+[1233]    08C9: 50                                    push ax
+[1234]    08CA: 53                                    push bx
+[1235]    08CB: 51                                    push cx
+[1236]    08CC: 83 F9 00                              cmp cx, 0
+[1237]    08CF: 74 08                                 je ib_fim
+[1238]    08D1:                                       ib_loop:
+[1239]    08D1: 8A 07                                 mov al, [bx]
+[1240]    08D3: E8 45 00                              call imp_car
+[1241]    08D6: 43                                    inc bx
+[1242]    08D7: E2 F8                                 loop ib_loop
+[1243]    08D9:                                       ib_fim:
+[1244]    08D9: 59                                    pop cx
+[1245]    08DA: 5B                                    pop bx
+[1246]    08DB: 58                                    pop ax
+[1247]    08DC: C3                                    ret
+[1248]        :                                       
+[1249]        :                                       ; ---------- le_linha ----------
+[1250]        :                                       ; Le teclas ate ao ENTER e guarda-as em 'buffer', acabando com um 0.
+[1251]        :                                       ; BACKSPACE apaga o ultimo caracter. Aceita no maximo 120 caracteres.
+[1252]    08DD:                                       le_linha:
+[1253]    08DD: 50                                    push ax
+[1254]    08DE: 53                                    push bx
+[1255]    08DF: 51                                    push cx
+[1256]    08E0: BB C5 0F                              lea bx, [buffer]
+[1257]    08E3: B9 00 00                              mov cx, 0                      ; CX = caracteres ja escritos
+[1258]    08E6:                                       ll_loop:
+[1259]    08E6: B4 01                                 mov ah, 01h                    ; ler uma tecla (com eco) para AL
+[1260]    08E8: CD 21                                 int 21h
+[1261]    08EA: 3C 0D                                 cmp al, 0Dh
+[1262]    08EC: 74 22                                 je ll_fim                      ; ENTER
+[1263]    08EE: 3C 08                                 cmp al, 08h
+[1264]    08F0: 74 0B                                 je ll_back                     ; BACKSPACE
+[1265]    08F2: 83 F9 78                              cmp cx, 120
+[1266]    08F5: 73 EF                                 jae ll_loop                    ; buffer cheio: ignorar a tecla
+[1267]    08F7: 88 07                                 mov [bx], al
+[1268]    08F9: 43                                    inc bx
+[1269]    08FA: 41                                    inc cx
+[1270]    08FB: EB E9                                 jmp ll_loop
+[1271]    08FD:                                       ll_back:
+[1272]    08FD: 83 F9 00                              cmp cx, 0
+[1273]    0900: 74 E4                                 je ll_loop                     ; nao ha nada para apagar
+[1274]    0902: 4B                                    dec bx
+[1275]    0903: 49                                    dec cx
+[1276]    0904: B0 20                                 mov al, ' '                    ; tapar o caracter no ecra com um espaco
+[1277]    0906: E8 12 00                              call imp_car                   ; e voltar o cursor atras
+[1278]    0909: B0 08                                 mov al, 08h
+[1279]    090B: E8 0D 00                              call imp_car
+[1280]    090E: EB D6                                 jmp ll_loop
+[1281]    0910:                                       ll_fim:
+[1282]    0910: B0 00                                 mov al, 0
+[1283]    0912: 88 07                                 mov [bx], al
+[1284]    0914: E8 1A 00                              call nova_linha
+[1285]    0917: 59                                    pop cx
+[1286]    0918: 5B                                    pop bx
+[1287]    0919: 58                                    pop ax
+[1288]    091A: C3                                    ret
+[1289]        :                                       
+[1290]        :                                       ; ---------- imp_car ----------
+[1291]        :                                       ; Escreve o caracter que esta em AL.
+[1292]    091B:                                       imp_car:
+[1293]    091B: 50                                    push ax
+[1294]    091C: 53                                    push bx
+[1295]    091D: 51                                    push cx
+[1296]    091E: 52                                    push dx
+[1297]    091F: 8A D0                                 mov dl, al
+[1298]    0921: B4 02                                 mov ah, 02h
+[1299]    0923: CD 21                                 int 21h
+[1300]    0925: 5A                                    pop dx
+[1301]    0926: 59                                    pop cx
+[1302]    0927: 5B                                    pop bx
+[1303]    0928: 58                                    pop ax
+[1304]    0929: C3                                    ret
+[1305]        :                                       
+[1306]        :                                       ; ---------- imp_str ----------
+[1307]        :                                       ; Escreve o texto apontado por DX (tem de acabar em '$').
+[1308]    092A:                                       imp_str:
+[1309]    092A: 50                                    push ax
+[1310]    092B: B4 09                                 mov ah, 09h
+[1311]    092D: CD 21                                 int 21h
+[1312]    092F: 58                                    pop ax
+[1313]    0930: C3                                    ret
+[1314]        :                                       
+[1315]        :                                       ; ---------- nova_linha ----------
+[1316]    0931:                                       nova_linha:
+[1317]    0931: 50                                    push ax
+[1318]    0932: 52                                    push dx
+[1319]    0933: BA 85 0B                              lea dx, [msg_nl]
+[1320]    0936: B4 09                                 mov ah, 09h
+[1321]    0938: CD 21                                 int 21h
+[1322]    093A: 5A                                    pop dx
+[1323]    093B: 58                                    pop ax
+[1324]    093C: C3                                    ret
+[1325]        :                                       
+[1326]        :                                       ; ---------- dados ----------
+[1327]    093D: 0D 0A 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D   msg_cab     db 0Dh,0Ah,'=============================================================',0Dh,0Ah
+                3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 
+                3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 
+                3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 
+                3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 
+                3D 3D 3D 0D 0A                      
+[1328]    097E: 20 43 61 6C 63 75 6C 61 64 6F 72 61   db ' Calculadora de enderecamento IPv4 / IPv6 - 8086 (16 bits)',0Dh,0Ah
+                20 64 65 20 65 6E 64 65 72 65 63 61 
+                6D 65 6E 74 6F 20 49 50 76 34 20 2F 
+                20 49 50 76 36 20 2D 20 38 30 38 36 
+                20 28 31 36 20 62 69 74 73 29 0D 0A 
+                                                    
+[1329]    09BA: 20 41 72 71 75 69 74 65 74 75 72 61   db ' Arquitetura de Computadores - Tarefa Laboratorial #05',0Dh,0Ah
+                20 64 65 20 43 6F 6D 70 75 74 61 64 
+                6F 72 65 73 20 2D 20 54 61 72 65 66 
+                61 20 4C 61 62 6F 72 61 74 6F 72 69 
+                61 6C 20 23 30 35 0D 0A             
+[1330]    09F2: 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D   db '=============================================================',0Dh,0Ah
+                3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 
+                3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 
+                3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 
+                3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 3D 
+                3D 0D 0A                            
+[1331]    0A31: 49 6E 74 72 6F 64 75 7A 61 20 6F 73   db 'Introduza os dados numa unica linha. Formatos aceites:',0Dh,0Ah
+                20 64 61 64 6F 73 20 6E 75 6D 61 20 
+                75 6E 69 63 61 20 6C 69 6E 68 61 2E 
+                20 46 6F 72 6D 61 74 6F 73 20 61 63 
+                65 69 74 65 73 3A 0D 0A             
+[1332]    0A69: 20 20 49 50 76 34 3A 20 31 37 32 2E   db '  IPv4: 172.10.25.135/26',0Dh,0Ah
+                31 30 2E 32 35 2E 31 33 35 2F 32 36 
+                0D 0A                               
+[1333]    0A83: 20 20 49 50 76 34 3A 20 31 37 32 2E   db '  IPv4: 172.10.25.135 255.255.255.192',0Dh,0Ah
+                31 30 2E 32 35 2E 31 33 35 20 32 35 
+                35 2E 32 35 35 2E 32 35 35 2E 31 39 
+                32 0D 0A                            
+[1334]    0AAA: 20 20 49 50 76 36 3A 20 32 30 30 31   db '  IPv6: 2001:db8:1234:5678:9abc::135/73',0Dh,0Ah
+                3A 64 62 38 3A 31 32 33 34 3A 35 36 
+                37 38 3A 39 61 62 63 3A 3A 31 33 35 
+                2F 37 33 0D 0A                      
+[1335]    0AD3: 20 20 49 50 76 36 3A 20 32 30 30 31   db '  IPv6: 2001:db8:1234:5678:9abc::135 73',0Dh,0Ah
+                3A 64 62 38 3A 31 32 33 34 3A 35 36 
+                37 38 3A 39 61 62 63 3A 3A 31 33 35 
+                20 37 33 0D 0A                      
+[1336]    0AFC: 20 20 49 50 76 36 3A 20 32 30 30 31   db '  IPv6: 2001:db8:1234:5678:9abc::135 ffff:ffff:ffff:ffff:ff80::',0Dh,0Ah
+                3A 64 62 38 3A 31 32 33 34 3A 35 36 
+                37 38 3A 39 61 62 63 3A 3A 31 33 35 
+                20 66 66 66 66 3A 66 66 66 66 3A 66 
+                66 66 66 3A 66 66 66 66 3A 66 66 38 
+                30 3A 3A 0D 0A                      
+[1337]    0B3D: 45 4E 54 45 52 20 6E 75 6D 61 20 6C   db 'ENTER numa linha vazia para terminar.',0Dh,0Ah,'$'
+                69 6E 68 61 20 76 61 7A 69 61 20 70 
+                61 72 61 20 74 65 72 6D 69 6E 61 72 
+                2E 0D 0A 24                         
+[1338]    0B65: 45 6E 64 65 72 65 63 6F 3E 20 24      msg_prompt  db 'Endereco> $'
+[1339]    0B70: 0D 0A 46 69 6D 20 64 6F 20 70 72 6F   msg_fim     db 0Dh,0Ah,'Fim do programa.',0Dh,0Ah,'$'
+                67 72 61 6D 61 2E 0D 0A 24          
+[1340]    0B85: 0D 0A 24                              msg_nl      db 0Dh,0Ah,'$'
+[1341]        :                                       
+[1342]    0B88: 50 72 6F 74 6F 63 6F 6C 6F 20 2E 2E   msg_proto   db 'Protocolo ............: $'
+                2E 2E 2E 2E 2E 2E 2E 2E 2E 2E 3A 20 
+                24                                  
+[1343]    0BA1: 46 6F 72 6D 61 74 6F 20 2E 2E 2E 2E   msg_formato db 'Formato ..............: $'
+                2E 2E 2E 2E 2E 2E 2E 2E 2E 2E 3A 20 
+                24                                  
+[1344]    0BBA: 45 6E 64 65 72 65 63 6F 20 69 6E 74   msg_endr    db 'Endereco introduzido .: $'
+                72 6F 64 75 7A 69 64 6F 20 2E 3A 20 
+                24                                  
+[1345]    0BD3: 45 6E 64 65 72 65 63 6F 20 6E 6F 72   msg_norm    db 'Endereco normalizado .: $'
+                6D 61 6C 69 7A 61 64 6F 20 2E 3A 20 
+                24                                  
+[1346]    0BEC: 43 6F 6D 70 72 69 6D 65 6E 74 6F 20   msg_pref    db 'Comprimento do prefixo: $'
+                64 6F 20 70 72 65 66 69 78 6F 3A 20 
+                24                                  
+[1347]    0C05: 4D 61 73 63 61 72 61 20 2E 2E 2E 2E   msg_masc    db 'Mascara ..............: $'
+                2E 2E 2E 2E 2E 2E 2E 2E 2E 2E 3A 20 
+                24                                  
+[1348]    0C1E: 45 6E 64 65 72 65 63 6F 20 64 65 20   msg_rede    db 'Endereco de rede .....: $'
+                72 65 64 65 20 2E 2E 2E 2E 2E 3A 20 
+                24                                  
+[1349]    0C37: 45 6E 64 65 72 65 63 6F 20 64 65 20   msg_bcast   db 'Endereco de broadcast : $'
+                62 72 6F 61 64 63 61 73 74 3A 20 24 
+                                                    
+[1350]    0C4F: 50 72 69 6D 65 69 72 6F 20 68 6F 73   msg_h1      db 'Primeiro host ........: $'
+                74 20 2E 2E 2E 2E 2E 2E 2E 2E 3A 20 
+                24                                  
+[1351]    0C68: 55 6C 74 69 6D 6F 20 68 6F 73 74 20   msg_h2      db 'Ultimo host ..........: $'
+                2E 2E 2E 2E 2E 2E 2E 2E 2E 2E 3A 20 
+                24                                  
+[1352]    0C81: 48 6F 73 74 73 20 75 74 69 6C 69 7A   msg_nhosts  db 'Hosts utilizaveis ....: $'
+                61 76 65 69 73 20 2E 2E 2E 2E 3A 20 
+                24                                  
+[1353]    0C9A: 50 72 69 6D 65 69 72 6F 20 65 6E 64   msg_prim6   db 'Primeiro endereco ....: $'
+                65 72 65 63 6F 20 2E 2E 2E 2E 3A 20 
+                24                                  
+[1354]    0CB3: 55 6C 74 69 6D 6F 20 65 6E 64 65 72   msg_ult6    db 'Ultimo endereco ......: $'
+                65 63 6F 20 2E 2E 2E 2E 2E 2E 3A 20 
+                24                                  
+[1355]    0CCC: 54 6F 74 61 6C 20 64 65 20 65 6E 64   msg_num6    db 'Total de enderecos ...: 2^$'
+                65 72 65 63 6F 73 20 2E 2E 2E 3A 20 
+                32 5E 24                            
+[1356]        :                                       
+[1357]    0CE7: 49 50 76 34 20 28 33 32 20 62 69 74   txt_ipv4    db 'IPv4 (32 bits)$'
+                73 29 24                            
+[1358]    0CF6: 49 50 76 36 20 28 31 32 38 20 62 69   txt_ipv6    db 'IPv6 (128 bits)$'
+                74 73 29 24                         
+[1359]    0D06: 45 6E 64 65 72 65 63 6F 2F 70 72 65   txt_fmt1    db 'Endereco/prefixo (CIDR)$'
+                66 69 78 6F 20 28 43 49 44 52 29 24 
+                                                    
+[1360]    0D1E: 45 6E 64 65 72 65 63 6F 20 2B 20 6D   txt_fmt2a   db 'Endereco + mascara de rede (SNM)$'
+                61 73 63 61 72 61 20 64 65 20 72 65 
+                64 65 20 28 53 4E 4D 29 24          
+[1361]    0D3F: 45 6E 64 65 72 65 63 6F 20 2B 20 6D   txt_fmt2b   db 'Endereco + mascara hexadecimal$'
+                61 73 63 61 72 61 20 68 65 78 61 64 
+                65 63 69 6D 61 6C 24                
+[1362]    0D5E: 45 6E 64 65 72 65 63 6F 20 2B 20 63   txt_fmt3    db 'Endereco + comprimento do prefixo$'
+                6F 6D 70 72 69 6D 65 6E 74 6F 20 64 
+                6F 20 70 72 65 66 69 78 6F 24       
+[1363]        :                                       
+[1364]    0D80: 45 52 52 4F 3A 20 6E 61 6F 20 66 6F   msg_e_proto db 'ERRO: nao foi possivel identificar o protocolo (falta . ou :).',0Dh,0Ah,'$'
+                69 20 70 6F 73 73 69 76 65 6C 20 69 
+                64 65 6E 74 69 66 69 63 61 72 20 6F 
+                20 70 72 6F 74 6F 63 6F 6C 6F 20 28 
+                66 61 6C 74 61 20 2E 20 6F 75 3A 29 
+                2E 0D 0A 24                         
+[1365]    0DC0: 45 52 52 4F 3A 20 65 6E 64 65 72 65   msg_e_addr  db 'ERRO: endereco invalido.',0Dh,0Ah,'$'
+                63 6F 20 69 6E 76 61 6C 69 64 6F 2E 
+                0D 0A 24                            
+[1366]    0DDB: 45 52 52 4F 3A 20 63 6F 6D 70 72 69   msg_e_pref  db 'ERRO: comprimento de prefixo invalido.',0Dh,0Ah,'$'
+                6D 65 6E 74 6F 20 64 65 20 70 72 65 
+                66 69 78 6F 20 69 6E 76 61 6C 69 64 
+                6F 2E 0D 0A 24                      
+[1367]    0E04: 45 52 52 4F 3A 20 66 61 6C 74 61 20   msg_e_sempr db 'ERRO: falta a mascara ou o comprimento do prefixo.',0Dh,0Ah,'$'
+                61 20 6D 61 73 63 61 72 61 20 6F 75 
+                20 6F 20 63 6F 6D 70 72 69 6D 65 6E 
+                74 6F 20 64 6F 20 70 72 65 66 69 78 
+                6F 2E 0D 0A 24                      
+[1368]    0E39: 45 52 52 4F 3A 20 6D 61 73 63 61 72   msg_e_mask  db 'ERRO: mascara invalida.',0Dh,0Ah,'$'
+                61 20 69 6E 76 61 6C 69 64 61 2E 0D 
+                0A 24                               
+[1369]    0E53: 45 52 52 4F 3A 20 6D 61 73 63 61 72   msg_e_cont  db 'ERRO: mascara nao contigua (tem uma transicao de 0 para 1).',0Dh,0Ah,'$'
+                61 20 6E 61 6F 20 63 6F 6E 74 69 67 
+                75 61 20 28 74 65 6D 20 75 6D 61 20 
+                74 72 61 6E 73 69 63 61 6F 20 64 65 
+                20 30 20 70 61 72 61 20 31 29 2E 0D 
+                0A 24                               
+[1370]    0E91: 45 52 52 4F 3A 20 6D 61 73 63 61 72   msg_e_mista db 'ERRO: mascara de protocolo diferente do endereco.',0Dh,0Ah,'$'
+                61 20 64 65 20 70 72 6F 74 6F 63 6F 
+                6C 6F 20 64 69 66 65 72 65 6E 74 65 
+                20 64 6F 20 65 6E 64 65 72 65 63 6F 
+                2E 0D 0A 24                         
+[1371]    0EC5: 45 52 52 4F 3A 20 63 61 72 61 63 74   msg_e_lixo  db 'ERRO: caracteres a mais no fim da linha.',0Dh,0Ah,'$'
+                65 72 65 73 20 61 20 6D 61 69 73 20 
+                6E 6F 20 66 69 6D 20 64 61 20 6C 69 
+                6E 68 61 2E 0D 0A 24                
+[1372]    0EF0: 45 52 52 4F 3A 20 70 72 65 66 69 78   msg_e_p4    db 'ERRO: prefixo IPv4 fora do ambito (use /1 a /30).',0Dh,0Ah,'$'
+                6F 20 49 50 76 34 20 66 6F 72 61 20 
+                64 6F 20 61 6D 62 69 74 6F 20 28 75 
+                73 65 20 2F 31 20 61 20 2F 33 30 29 
+                2E 0D 0A 24                         
+[1373]    0F24: 45 52 52 4F 3A 20 70 72 65 66 69 78   msg_e_p6    db 'ERRO: prefixo IPv6 fora do ambito (use /0 a /128).',0Dh,0Ah,'$'
+                6F 20 49 50 76 36 20 66 6F 72 61 20 
+                64 6F 20 61 6D 62 69 74 6F 20 28 75 
+                73 65 20 2F 30 20 61 20 2F 31 32 38 
+                29 2E 0D 0A 24                      
+[1374]        :                                       
+[1375]        :                                       ; variaveis
+[1376]    0F59: 00                                    is_v6       db 0                   ; 0 = IPv4, 1 = IPv6
+[1377]    0F5A: 00                                    fmt_id      db 0                   ; 1 = CIDR, 2 = mascara, 3 = comprimento
+[1378]    0F5B: 00 00 00 00                           oct         db 0,0,0,0             ; os 4 octetos IPv4 lidos
+[1379]    0F5F: 02 00                                 nwords      dw 2                   ; palavras de 16 bits usadas (2 ou 8)
+[1380]    0F61: 00 00                                 prefixo     dw 0                   ; comprimento do prefixo
+[1381]    0F63: 00 00                                 addr_ini    dw 0                   ; onde comeca o endereco no buffer
+[1382]    0F65: 00 00                                 addr_len    dw 0                   ; quantos caracteres tem
+[1383]    0F67: 00 00                                 n_grupos    dw 0                   ; grupos IPv6 lidos
+[1384]    0F69: 00 00                                 idx_gap     dw 0                   ; posicao do "::" (0FFFFh = nao ha)
+[1385]    0F6B: 00 00                                 sv_si       dw 0                   ; copia de SI usada em parse_ipv6
+[1386]    0F6D: 00 00                                 bi          dw 0                   ; inicio da maior sequencia de zeros
+[1387]    0F6F: 00 00                                 bn          dw 0                   ; tamanho dessa sequencia
+[1388]    0F71: 00 00 00 00 00 00 00 00 00 00 00 00   addr_v      dw 0,0,0,0,0,0,0,0     ; endereco
+                00 00 00 00                         
+[1389]    0F81: 00 00 00 00 00 00 00 00 00 00 00 00   mask_v      dw 0,0,0,0,0,0,0,0     ; mascara
+                00 00 00 00                         
+[1390]    0F91: 00 00 00 00 00 00 00 00 00 00 00 00   net_v       dw 0,0,0,0,0,0,0,0     ; endereco de rede
+                00 00 00 00                         
+[1391]    0FA1: 00 00 00 00 00 00 00 00 00 00 00 00   bc_v        dw 0,0,0,0,0,0,0,0     ; ultimo endereco (broadcast no IPv4)
+                00 00 00 00                         
+[1392]    0FB1: 00 00 00 00 00 00 00 00 00 00 00 00   tmp_v       dw 0,0,0,0,0,0,0,0     ; grupos IPv6 antes de os arrumar
+                00 00 00 00                         
+[1393]    0FC1: 00 00 00 00                           aux_v       dw 0,0                 ; primeiro / ultimo host IPv4
+[1394]    0FC5: 00 00 00 00 00 00 00 00 00 00 00 00   buffer      db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+                00 00 00 00 00 00 00 00 00 00 00 00 
+                00 00 00 00 00 00                   
+[1395]    0FE3: 00 00 00 00 00 00 00 00 00 00 00 00   db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+                00 00 00 00 00 00 00 00 00 00 00 00 
+                00 00 00 00 00 00                   
+[1396]    1001: 00 00 00 00 00 00 00 00 00 00 00 00   db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+                00 00 00 00 00 00 00 00 00 00 00 00 
+                00 00 00 00 00 00                   
+[1397]    101F: 00 00 00 00 00 00 00 00 00 00 00 00   db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+                00 00 00 00 00 00 00 00 00 00 00 00 
+                00 00 00 00 00 00                   
+[1398]    103D: 00 00 00 00 00 00 00 00 00 00         db 0,0,0,0,0,0,0,0,0,0
+[1399]        :                                       
+[1400]        :                                       
+ 
+===================================================================================================
+ 
+
+
+
+
+===================================================================================================

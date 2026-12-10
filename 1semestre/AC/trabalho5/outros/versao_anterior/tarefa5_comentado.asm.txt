@@ -1,0 +1,1430 @@
+
+; You may customize this and other start-up templates; 
+; The location of this template is c:\emu8086\inc\0_com_template.txt
+
+; =============================================================================
+;  Instituto Politecnico de Tomar - Licenciatura em Engenharia Informatica
+;  Arquitetura de Computadores - 2026/2027 - Tarefa Laboratorial #05
+;
+;  CALCULADORA DE PARAMETROS DE ENDERECAMENTO IPv4 / IPv6
+;  Assembly x86 (16 bits) - EMU8086 - modelo COM (org 100h)
+;
+;  O programa le uma unica linha, identifica automaticamente o protocolo
+;  (IPv4 ou IPv6) e o formato de entrada, valida os dados e calcula:
+;    IPv4 -> endereco de rede, broadcast, primeiro e ultimo host utilizavel
+;    IPv6 -> endereco de rede (com prefixo), primeiro e ultimo endereco
+;
+;  Formatos de entrada aceites (deteccao automatica, sem menu previo):
+;    IPv4  A.B.C.D/P                     (CIDR)
+;    IPv4  A.B.C.D  M.M.M.M              (endereco + mascara, SNM)
+;    IPv4  A.B.C.D  P                    (endereco + comprimento, extensao)
+;    IPv6  X:X::X/P                      (CIDR)
+;    IPv6  X:X::X  P                     (endereco + comprimento do prefixo)
+;    IPv6  X:X::X  ffff:ffff::           (endereco + mascara hexadecimal)
+;
+;  Representacao interna: vetores de palavras de 16 bits em ordem
+;  big-endian (indice 0 = grupo mais significativo). IPv4 ocupa 2 palavras
+;  (32 bits), IPv6 ocupa 8 palavras (128 bits). Todas as rotinas de calculo
+;  sao genericas e percorrem NWORDS palavras, o que permite tratar valores
+;  de 32 e de 128 bits com registos de apenas 16 bits.
+; =============================================================================
+
+org 100h
+
+; -----------------------------------------------------------------------------
+; PROGRAMA PRINCIPAL
+; -----------------------------------------------------------------------------
+inicio:
+    lea dx, [msg_cab]              ; cabecalho e instrucoes de utilizacao
+    call imp_str
+
+ciclo:
+    call nova_linha
+    lea dx, [msg_prompt]           ; "Endereco> "
+    call imp_str
+    call le_linha                  ; le a linha para 'buffer' (termina em 0)
+
+    lea si, [buffer]
+    call salta_espacos             ; ignora espacos iniciais
+    mov al, [si]
+    cmp al, 0
+    je fim_prog                    ; linha vazia (so ENTER) -> termina
+
+    call processa                  ; analisa, valida, calcula e apresenta
+    jmp ciclo                      ; permite nova introducao
+
+fim_prog:
+    lea dx, [msg_fim]
+    call imp_str
+    mov ah, 4Ch                    ; INT 21h/4Ch - terminar o programa
+    mov al, 0
+    int 21h
+
+; =============================================================================
+; PROCESSA - trata uma linha de entrada completa
+;   Entrada: SI -> primeiro caracter nao branco da linha
+; =============================================================================
+processa:
+    mov [addr_ini], si             ; guarda o inicio do texto do endereco
+    call deteta_proto              ; define is_v6 (CF=1 se nao reconhecido)
+    jc erro_proto
+
+    mov al, [is_v6]
+    cmp al, 0
+    je pr_cfg4
+
+    ; ---- configuracao IPv6: 8 palavras / 128 bits ----
+    mov ax, 8
+    mov [nwords], ax
+    mov ax, 128
+    mov [nbits], ax
+    lea di, [addr_v]
+    call parse_ipv6
+    jmp pr_depois_addr
+
+pr_cfg4:
+    ; ---- configuracao IPv4: 2 palavras / 32 bits ----
+    mov ax, 2
+    mov [nwords], ax
+    mov ax, 32
+    mov [nbits], ax
+    lea di, [addr_v]
+    call parse_ipv4
+
+pr_depois_addr:
+    jc erro_addr                   ; endereco mal formado
+    mov ax, si                     ; comprimento do texto do endereco
+    sub ax, [addr_ini]             ; (para o apresentar tal como introduzido)
+    mov [addr_len], ax
+
+    ; --------- obtencao do prefixo: '/P' ou segundo campo ---------
+    mov al, [si]
+    cmp al, '/'
+    jne pr_token2
+
+    inc si                         ; formato CIDR: salta '/'
+    call parse_dec3
+    jc erro_pref
+    mov [prefixo], ax
+    mov al, 1                      ; fmt 1 = CIDR
+    mov [fmt_id], al
+    jmp pr_fim_pref
+
+pr_token2:
+    call salta_espacos
+    mov al, [si]
+    cmp al, 0
+    je erro_sem_pref               ; falta a mascara / comprimento
+    call tipo_token2               ; AL: 0=decimal, 1=hex(:), 2=decimal pontuado
+    cmp al, 0
+    je pr_t2_dec
+    cmp al, 1
+    je pr_t2_hex
+
+    ; ---- segundo campo em notacao decimal pontuada: mascara IPv4 ----
+    mov al, [is_v6]
+    cmp al, 0
+    jne erro_mask_mista            ; mascara IPv4 com endereco IPv6
+    lea di, [mask_v]
+    call parse_ipv4
+    jc erro_mask
+    jmp pr_t2_m2p
+
+pr_t2_hex:
+    ; ---- segundo campo em hexadecimal: mascara IPv6 ----
+    mov al, [is_v6]
+    cmp al, 0
+    je erro_mask_mista             ; mascara IPv6 com endereco IPv4
+    lea di, [mask_v]
+    call parse_ipv6
+    jc erro_mask
+
+pr_t2_m2p:
+    lea di, [mask_v]
+    call masc_para_pref            ; deriva o prefixo e valida a contiguidade
+    jc erro_mask_cont
+    mov [prefixo], ax
+    mov al, 2                      ; fmt 2 = endereco + mascara
+    mov [fmt_id], al
+    jmp pr_fim_pref
+
+pr_t2_dec:
+    call parse_dec3                ; comprimento do prefixo em decimal
+    jc erro_pref
+    mov [prefixo], ax
+    mov al, 3                      ; fmt 3 = endereco + comprimento
+    mov [fmt_id], al
+
+pr_fim_pref:
+    call salta_espacos
+    mov al, [si]
+    cmp al, 0
+    jne erro_lixo                  ; caracteres a mais no fim da linha
+
+    ; --------- validacao da gama do prefixo ---------
+    mov al, [is_v6]
+    cmp al, 0
+    jne pr_val6
+    mov ax, [prefixo]              ; IPv4: /1 a /30 (ambito da tarefa)
+    cmp ax, 1
+    jb erro_pref_v4
+    cmp ax, 30
+    ja erro_pref_v4
+    jmp pr_calc
+pr_val6:
+    mov ax, [prefixo]              ; IPv6: /0 a /128
+    cmp ax, 128
+    ja erro_pref_v6
+
+pr_calc:
+    call constroi_mascara          ; mascara a partir do comprimento
+    call calcula                   ; rede = end AND masc ; fim = rede OR NOT masc
+    call imprime_resultado
+    ret
+
+; ---- mensagens de erro: apresentam o motivo e permitem nova introducao ----
+erro_proto:
+    lea dx, [msg_e_proto]
+    call imp_str
+    ret
+erro_addr:
+    lea dx, [msg_e_addr]
+    call imp_str
+    ret
+erro_pref:
+    lea dx, [msg_e_pref]
+    call imp_str
+    ret
+erro_sem_pref:
+    lea dx, [msg_e_sempr]
+    call imp_str
+    ret
+erro_mask:
+    lea dx, [msg_e_mask]
+    call imp_str
+    ret
+erro_mask_cont:
+    lea dx, [msg_e_cont]
+    call imp_str
+    ret
+erro_mask_mista:
+    lea dx, [msg_e_mista]
+    call imp_str
+    ret
+erro_lixo:
+    lea dx, [msg_e_lixo]
+    call imp_str
+    ret
+erro_pref_v4:
+    lea dx, [msg_e_p4]
+    call imp_str
+    ret
+erro_pref_v6:
+    lea dx, [msg_e_p6]
+    call imp_str
+    ret
+
+; =============================================================================
+; DETETA_PROTO - identifica o protocolo pela pontuacao do primeiro campo
+;   Entrada: SI -> inicio do endereco (nao e alterado)
+;   Saida  : is_v6 = 1 se encontrou ':' ; 0 se encontrou '.'
+;            CF = 1 se nao encontrou nenhum dos dois
+; =============================================================================
+deteta_proto:
+    push si
+    push ax
+dp_loop:
+    mov al, [si]
+    cmp al, 0                      ; fim da linha
+    je dp_sem
+    cmp al, ' '                    ; fim do primeiro campo
+    je dp_sem
+    cmp al, 9
+    je dp_sem
+    cmp al, '/'                    ; fim do endereco em notacao CIDR
+    je dp_sem
+    cmp al, ':'
+    je dp_v6
+    cmp al, '.'
+    je dp_v4
+    inc si
+    jmp dp_loop
+dp_v6:
+    mov al, 1
+    mov [is_v6], al
+    pop ax
+    pop si
+    clc
+    ret
+dp_v4:
+    mov al, 0
+    mov [is_v6], al
+    pop ax
+    pop si
+    clc
+    ret
+dp_sem:
+    pop ax
+    pop si
+    stc
+    ret
+
+; =============================================================================
+; TIPO_TOKEN2 - classifica o segundo campo
+;   Entrada: SI -> inicio do segundo campo (nao e alterado)
+;   Saida  : AL = 1 se contem ':' ; 2 se contem '.' ; 0 caso contrario
+; =============================================================================
+tipo_token2:
+    push si
+    push bx
+    mov bl, 0
+tt_loop:
+    mov al, [si]
+    cmp al, 0
+    je tt_fim
+    cmp al, ' '
+    je tt_fim
+    cmp al, 9
+    je tt_fim
+    cmp al, ':'
+    je tt_hex
+    cmp al, '.'
+    je tt_dot
+    inc si
+    jmp tt_loop
+tt_hex:
+    mov bl, 1
+    jmp tt_fim
+tt_dot:
+    mov bl, 2
+tt_fim:
+    mov al, bl
+    pop bx
+    pop si
+    ret
+
+; =============================================================================
+; PARSE_IPV4 - converte "A.B.C.D" em 2 palavras de 16 bits
+;   Entrada: SI -> texto ; DI -> destino (2 palavras, big-endian)
+;   Saida  : CF = 1 em caso de erro ; SI -> terminador
+; =============================================================================
+parse_ipv4:
+    push bx
+    push cx
+    lea bx, [oct]
+    mov cx, 4                      ; exatamente 4 octetos
+p4_loop:
+    call parse_dec3                ; 1 a 3 digitos decimais
+    jc p4_err
+    cmp ax, 255                    ; cada octeto tem de caber em 8 bits
+    ja p4_err
+    mov [bx], al
+    inc bx
+    dec cx
+    jz p4_fim
+    mov al, [si]                   ; separador obrigatorio '.'
+    cmp al, '.'
+    jne p4_err
+    inc si
+    jmp p4_loop
+p4_fim:
+    call e_terminador              ; depois do 4.o octeto so pode vir
+    jne p4_err                     ; fim de linha, espaco ou '/'
+    lea bx, [oct]                  ; montagem: W0 = A:B , W1 = C:D
+    mov ah, [bx]
+    mov al, [bx+1]
+    mov [di], ax
+    mov ah, [bx+2]
+    mov al, [bx+3]
+    mov [di+2], ax
+    pop cx
+    pop bx
+    clc
+    ret
+p4_err:
+    pop cx
+    pop bx
+    stc
+    ret
+
+; =============================================================================
+; PARSE_IPV6 - converte notacao hexadecimal (completa ou abreviada com '::')
+;              em 8 palavras de 16 bits
+;   Entrada: SI -> texto ; DI -> destino (8 palavras, big-endian)
+;   Saida  : CF = 1 em caso de erro ; SI -> terminador
+;
+;   Os grupos lidos sao guardados em 'tmp_v'. 'idx_gap' registra a posicao
+;   do '::' (0FFFFh se nao existir). No fim, os grupos da esquerda ficam
+;   alinhados ao inicio e os da direita ao fim, preenchendo o meio com zeros.
+; =============================================================================
+parse_ipv6:
+    push bx
+    push cx
+    push dx
+    push di
+    mov ax, 0
+    mov [n_grupos], ax
+    mov ax, 0FFFFh
+    mov [idx_gap], ax
+
+    mov al, [si]                   ; endereco que comeca por ':' tem de ser '::'
+    cmp al, ':'
+    jne p6_loop
+    mov al, [si+1]
+    cmp al, ':'
+    jne p6_err
+    add si, 2
+    mov ax, 0
+    mov [idx_gap], ax              ; '::' na posicao 0
+    call e_terminador
+    je p6_fim                      ; caso particular: endereco "::"
+
+p6_loop:
+    call parse_hex4                ; grupo de 1 a 4 digitos hexadecimais
+    jc p6_err
+    mov bx, [n_grupos]
+    cmp bx, 8                      ; nunca mais do que 8 grupos
+    jae p6_err
+    add bx, bx                     ; indice -> deslocamento em bytes
+    lea dx, [tmp_v]
+    add bx, dx
+    mov [bx], ax
+    mov bx, [n_grupos]
+    inc bx
+    mov [n_grupos], bx
+
+    mov al, [si]
+    cmp al, ':'
+    je p6_sep
+    call e_terminador
+    je p6_fim
+    jmp p6_err
+p6_sep:
+    inc si
+    mov al, [si]
+    cmp al, ':'
+    jne p6_loop                    	; separador simples -> proximo grupo
+    inc si                         ; segundo ':' -> abreviatura '::'
+    mov ax, [idx_gap]
+    cmp ax, 0FFFFh
+    jne p6_err                     ; '::' s0 pode ocorrer uma vez
+    mov ax, [n_grupos]
+    mov [idx_gap], ax
+    call e_terminador
+    je p6_fim
+    jmp p6_loop
+
+p6_fim:
+    mov [sv_si], si                ; guarda o ponteiro de texto (SI e usado
+                                   ; como origem nas copias seguintes)
+    pop di
+    push di
+    mov ax, 0                      ; limpa as 8 palavras do destino
+    mov bx, di
+    mov cx, 8
+p6_zera:
+    mov [bx], ax
+    add bx, 2
+    loop p6_zera
+
+    mov ax, [idx_gap]
+    cmp ax, 0FFFFh
+    jne p6_abrev
+
+    mov ax, [n_grupos]             ; notacao completa: exatamente 8 grupos
+    cmp ax, 8
+    jne p6_err
+    lea si, [tmp_v]
+    mov bx, di
+    mov cx, 8
+p6_copia:
+    mov ax, [si]
+    mov [bx], ax
+    add si, 2
+    add bx, 2
+    loop p6_copia
+    jmp p6_ok
+
+p6_abrev:
+    mov ax, [n_grupos]             ; com '::' no maximo 7 grupos explicitos
+    cmp ax, 7
+    ja p6_err
+    ; --- grupos a esquerda do '::' para o inicio do destino ---
+    mov cx, [idx_gap]
+    cmp cx, 0
+    je p6_dir
+    lea si, [tmp_v]
+    mov bx, di
+p6_esq:
+    mov ax, [si]
+    mov [bx], ax
+    add si, 2
+    add bx, 2
+    loop p6_esq
+p6_dir:
+    ; --- grupos a direita do '::' alinhados ao fim do destino ---
+    mov cx, [n_grupos]
+    sub cx, [idx_gap]              ; quantidade de grupos a direita
+    cmp cx, 0
+    je p6_ok
+    mov ax, [idx_gap]              ; origem: tmp_v + idx_gap*2
+    add ax, ax
+    mov bx, ax
+    lea si, [tmp_v]
+    add si, bx
+    mov ax, 8                      ; destino: di + (8-nright)*2
+    sub ax, cx
+    add ax, ax
+    mov bx, di
+    add bx, ax
+p6_cdir:
+    mov ax, [si]
+    mov [bx], ax
+    add si, 2
+    add bx, 2
+    loop p6_cdir
+p6_ok:
+    mov si, [sv_si]                ; repoe o ponteiro para o terminador
+    pop di
+    pop dx
+    pop cx
+    pop bx
+    clc
+    ret
+p6_err:
+    pop di
+    pop dx
+    pop cx
+    pop bx
+    stc
+    ret
+
+; =============================================================================
+; PARSE_DEC3 - le 1 a 3 digitos decimais
+;   Entrada: SI -> texto
+;   Saida  : AX = valor (0..999) ; CF = 1 se nao houver digitos ou houver > 3
+; =============================================================================
+parse_dec3:
+    push bx
+    push cx
+    push dx
+    mov ax, 0
+    mov ch, 0                      ; contador de digitos
+pd_loop:
+    mov bl, [si]
+    cmp bl, '0'
+    jb pd_fim
+    cmp bl, '9'
+    ja pd_fim
+    cmp ch, 3
+    jae pd_err
+    sub bl, '0'
+    mov bh, 0
+    push bx
+    mov bx, 10
+    mul bx                         ; AX = AX * 10
+    pop bx
+    add ax, bx                     ; AX = AX*10 + digito
+    inc ch
+    inc si
+    jmp pd_loop
+pd_fim:
+    cmp ch, 0
+    je pd_err
+    pop dx
+    pop cx
+    pop bx
+    clc
+    ret
+pd_err:
+    pop dx
+    pop cx
+    pop bx
+    stc
+    ret
+
+; =============================================================================
+; PARSE_HEX4 - le 1 a 4 digitos hexadecimais (maiusculas ou minusculas)
+;   Entrada: SI -> texto
+;   Saida  : AX = valor do grupo ; CF = 1 em caso de erro
+; =============================================================================
+parse_hex4:
+    push bx
+    push cx
+    mov ax, 0
+    mov ch, 0                      ; contador de digitos
+ph_loop:
+    mov bl, [si]
+    cmp bl, '0'
+    jb ph_fim
+    cmp bl, '9'
+    jbe ph_dig
+    or bl, 20h                     ; converte a letra para minuscula
+    cmp bl, 'a'
+    jb ph_fim
+    cmp bl, 'f'
+    ja ph_fim
+    sub bl, 'a'-10
+    jmp ph_add
+ph_dig:
+    sub bl, '0'
+ph_add:
+    cmp ch, 4
+    jae ph_err                     ; um grupo tem no maximo 4 digitos
+    mov bh, 0
+    push bx
+    mov cl, 4
+    shl ax, cl                     ; AX = AX * 16
+    pop bx
+    add ax, bx
+    inc ch
+    inc si
+    jmp ph_loop
+ph_fim:
+    cmp ch, 0
+    je ph_err                      ; grupo vazio
+    pop cx
+    pop bx
+    clc
+    ret
+ph_err:
+    pop cx
+    pop bx
+    stc
+    ret
+
+; =============================================================================
+; E_TERMINADOR - verifica se [SI] encerra um campo
+;   Saida: ZF = 1 se [SI] for 0, espaco, TAB ou '/' ; destroi AL
+; =============================================================================
+e_terminador:
+    mov al, [si]
+    cmp al, 0
+    je et_sim
+    cmp al, ' '
+    je et_sim
+    cmp al, 9
+    je et_sim
+    cmp al, '/'
+    je et_sim
+    or al, al                      ; AL diferente de 0 -> ZF = 0
+    ret
+et_sim:
+    cmp al, al                     ; forca ZF = 1
+    ret
+
+; =============================================================================
+; SALTA_ESPACOS - avanca SI sobre espacos e tabulacoes
+; =============================================================================
+salta_espacos:
+    push ax
+se_loop:
+    mov al, [si]
+    cmp al, ' '
+    je se_inc
+    cmp al, 9
+    je se_inc
+    pop ax
+    ret
+se_inc:
+    inc si
+    jmp se_loop
+
+; =============================================================================
+; MASC_PARA_PREF - converte uma mascara em comprimento de prefixo
+;   Entrada: DI -> vetor da mascara ; nwords = numero de palavras
+;   Saida  : AX = numero de bits a 1 ; CF = 1 se a mascara nao for contigua
+;            (isto e, se existir uma transicao de 0 para 1)
+; =============================================================================
+masc_para_pref:
+    push bx
+    push cx
+    push dx
+    push di
+    push bp
+    mov bp, 0                      ; contagem de bits a 1
+    mov bh, 0                      ; 0 = ainda na zona de 1s
+    mov dx, [nwords]
+m2p_word:
+    mov ax, [di]
+    add di, 2
+    mov cx, 16
+m2p_bit:
+    shl ax, 1                      ; bit mais significativo -> CF
+    jnc m2p_zero
+    cmp bh, 0
+    jne m2p_erro                   ; apareceu um 1 depois de um 0
+    inc bp
+    jmp m2p_next
+m2p_zero:
+    mov bh, 1                      ; a partir daqui so podem existir zeros
+m2p_next:
+    loop m2p_bit
+    dec dx
+    jnz m2p_word
+    mov ax, bp
+    pop bp
+    pop di
+    pop dx
+    pop cx
+    pop bx
+    clc
+    ret
+m2p_erro:
+    pop bp
+    pop di
+    pop dx
+    pop cx
+    pop bx
+    stc
+    ret
+
+; =============================================================================
+; CONSTROI_MASCARA - gera a mascara a partir do comprimento do prefixo
+;   Para cada palavra i: bits restantes = prefixo - 16*i
+;     >= 16 -> 0FFFFh ; <= 0 -> 0000h ; 1..15 -> 0FFFFh deslocado a esquerda
+; =============================================================================
+constroi_mascara:
+    push ax
+    push bx
+    push cx
+    push dx
+    push di
+    lea di, [mask_v]
+    mov dx, [nwords]               ; palavras a preencher
+    mov bx, [prefixo]              ; bits de rede ainda por atribuir
+cm_loop:
+    mov ax, 0
+    cmp bx, 0
+    jle cm_store                   ; sem bits de rede nesta palavra
+    cmp bx, 16
+    jge cm_cheio                   ; palavra totalmente de rede
+    mov cl, 16                     ; palavra parcial
+    sub cl, bl
+    mov ax, 0FFFFh
+    shl ax, cl
+    jmp cm_store
+cm_cheio:
+    mov ax, 0FFFFh
+cm_store:
+    mov [di], ax
+    add di, 2
+    sub bx, 16
+    dec dx
+    jnz cm_loop
+    pop di
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; =============================================================================
+; CALCULA - obtem o endereco de rede e o ultimo endereco do bloco
+;   rede  = endereco AND mascara
+;   fim   = rede OR (NOT mascara)        (broadcast em IPv4)
+;   Opera palavra a palavra, pelo que serve tanto para 32 como para 128 bits.
+; =============================================================================
+calcula:
+    push ax
+    push bx
+    push cx
+    push si
+    push di
+    lea si, [addr_v]
+    lea di, [mask_v]
+    lea bx, [net_v]
+    mov cx, [nwords]
+calc_and:
+    mov ax, [si]
+    and ax, [di]
+    mov [bx], ax
+    add si, 2
+    add di, 2
+    add bx, 2
+    loop calc_and
+
+    lea si, [net_v]
+    lea di, [mask_v]
+    lea bx, [bc_v]
+    mov cx, [nwords]
+calc_or:
+    mov ax, [di]
+    not ax
+    or ax, [si]
+    mov [bx], ax
+    add si, 2
+    add di, 2
+    add bx, 2
+    loop calc_or
+    pop di
+    pop si
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; =============================================================================
+; INC32 / DEC32 - incrementa / decrementa um valor de 32 bits
+;   Entrada: DI -> 2 palavras (DI = parte alta, DI+2 = parte baixa)
+;   O transporte entre as duas palavras e propagado com JNC.
+; =============================================================================
+inc32:
+    push ax
+    mov ax, [di+2]
+    add ax, 1
+    mov [di+2], ax
+    jnc inc32_fim
+    mov ax, [di]
+    add ax, 1
+    mov [di], ax
+inc32_fim:
+    pop ax
+    ret
+
+dec32:
+    push ax
+    mov ax, [di+2]
+    sub ax, 1
+    mov [di+2], ax
+    jnc dec32_fim
+    mov ax, [di]
+    sub ax, 1
+    mov [di], ax
+dec32_fim:
+    pop ax
+    ret
+
+; =============================================================================
+; COPIA32 - copia 2 palavras de SI para DI
+; =============================================================================
+copia32:
+    push ax
+    mov ax, [si]
+    mov [di], ax
+    mov ax, [si+2]
+    mov [di+2], ax
+    pop ax
+    ret
+
+; =============================================================================
+; IMPRIME_RESULTADO - apresenta protocolo, formato, endereco e calculos
+; =============================================================================
+imprime_resultado:
+    call nova_linha
+    lea dx, [msg_proto]
+    call imp_str
+    mov al, [is_v6]
+    cmp al, 0
+    je ir_p4
+    lea dx, [txt_ipv6]
+    jmp ir_p_show
+ir_p4:
+    lea dx, [txt_ipv4]
+ir_p_show:
+    call imp_str
+    call nova_linha
+
+    lea dx, [msg_formato]          ; formato identificado
+    call imp_str
+    mov al, [fmt_id]
+    cmp al, 1
+    jne ir_f2
+    lea dx, [txt_fmt1]
+    jmp ir_f_show
+ir_f2:
+    cmp al, 2
+    jne ir_f3
+    mov al, [is_v6]
+    cmp al, 0
+    je ir_f2a
+    lea dx, [txt_fmt2b]
+    jmp ir_f_show
+ir_f2a:
+    lea dx, [txt_fmt2a]
+    jmp ir_f_show
+ir_f3:
+    lea dx, [txt_fmt3]
+ir_f_show:
+    call imp_str
+    call nova_linha
+
+    lea dx, [msg_endr]             ; endereco tal como foi introduzido
+    call imp_str
+    mov bx, [addr_ini]
+    mov cx, [addr_len]
+    call imp_bloco
+    call nova_linha
+
+    lea dx, [msg_pref]             ; comprimento do prefixo
+    call imp_str
+    mov al, '/'
+    call imp_car
+    mov ax, [prefixo]
+    call imp_dec16
+    call nova_linha
+
+    lea dx, [msg_masc]             ; mascara correspondente
+    call imp_str
+    lea di, [mask_v]
+    call imp_valor
+    call nova_linha
+
+    mov al, [is_v6]
+    cmp al, 0
+    jne ir_v6
+
+    ; ------------------------- resultados IPv4 -------------------------
+    lea dx, [msg_rede]
+    call imp_str
+    lea di, [net_v]
+    call imprime_v4
+    call nova_linha
+
+    lea dx, [msg_bcast]
+    call imp_str
+    lea di, [bc_v]
+    call imprime_v4
+    call nova_linha
+
+    lea dx, [msg_h1]               ; primeiro host = rede + 1
+    call imp_str
+    lea si, [net_v]
+    lea di, [aux_v]
+    call copia32
+    call inc32
+    lea di, [aux_v]
+    call imprime_v4
+    call nova_linha
+
+    lea dx, [msg_h2]               ; ultimo host = broadcast - 1
+    call imp_str
+    lea si, [bc_v]
+    lea di, [aux_v]
+    call copia32
+    call dec32
+    lea di, [aux_v]
+    call imprime_v4
+    call nova_linha
+
+    lea dx, [msg_nhosts]           ; hosts utilizaveis = 2^(32-P) - 2
+    call imp_str
+    mov ax, 32
+    sub ax, [prefixo]
+    mov cx, ax                     ; CX = numero de bits de host
+    mov dx, 0
+    mov ax, 1
+    cmp cx, 16
+    jb ir_pot_baixo
+    sub cx, 16                     ; 2^h com h >= 16 -> parte alta
+    mov dx, 1
+    mov ax, 0
+    shl dx, cl
+    jmp ir_pot_fim
+ir_pot_baixo:
+    shl ax, cl                     ; 2^h com h < 16 -> parte baixa
+ir_pot_fim:
+    sub ax, 2                      ; subtracao de 32 bits com emprestimo
+    sbb dx, 0
+    call imp_dec32
+    call nova_linha
+    ret
+
+    ; ------------------------- resultados IPv6 -------------------------
+ir_v6:
+    lea dx, [msg_norm]             ; forma normalizada do endereco
+    call imp_str
+    lea di, [addr_v]
+    call imprime_v6
+    call nova_linha
+
+    lea dx, [msg_rede]             ; endereco de rede com prefixo
+    call imp_str
+    lea di, [net_v]
+    call imprime_v6
+    mov al, '/'
+    call imp_car
+    mov ax, [prefixo]
+    call imp_dec16
+    call nova_linha
+
+    lea dx, [msg_prim6]            ; primeiro endereco = endereco de rede
+    call imp_str
+    lea di, [net_v]
+    call imprime_v6
+    call nova_linha
+
+    lea dx, [msg_ult6]             ; ultimo endereco do intervalo
+    call imp_str
+    lea di, [bc_v]
+    call imprime_v6
+    call nova_linha
+
+    lea dx, [msg_num6]             ; total de enderecos = 2^(128-P)
+    call imp_str
+    mov ax, 128
+    sub ax, [prefixo]
+    call imp_dec16
+    call nova_linha
+    ret
+
+; =============================================================================
+; IMP_VALOR - imprime o vetor apontado por DI no formato do protocolo ativo
+; =============================================================================
+imp_valor:
+    mov al, [is_v6]
+    cmp al, 0
+    je iv_4
+    call imprime_v6
+    ret
+iv_4:
+    call imprime_v4
+    ret
+
+; =============================================================================
+; IMPRIME_V4 - apresenta 2 palavras em notacao decimal pontuada
+; =============================================================================
+imprime_v4:
+    push ax
+    push bx
+    mov bx, [di]                   ; palavra alta: octetos 1 e 2
+    mov al, bh
+    call imp_dec8
+    mov al, '.'
+    call imp_car
+    mov al, bl
+    call imp_dec8
+    mov al, '.'
+    call imp_car
+    mov bx, [di+2]                 ; palavra baixa: octetos 3 e 4
+    mov al, bh
+    call imp_dec8
+    mov al, '.'
+    call imp_car
+    mov al, bl
+    call imp_dec8
+    pop bx
+    pop ax
+    ret
+
+; =============================================================================
+; IMPRIME_V6 - apresenta 8 palavras em hexadecimal abreviado
+;   Procura a maior sequencia de grupos nulos (comprimento >= 2) e substitui-a
+;   por '::'. Os grupos sao escritos sem zeros a esquerda, em minusculas.
+; =============================================================================
+imprime_v6:
+    push ax
+    push bx
+    push cx
+    push dx
+    mov ax, 0FFFFh
+    mov [bi], ax                   ; inicio da maior sequencia de zeros
+    mov ax, 0
+    mov [bn], ax                   ; comprimento dessa sequencia
+    mov cx, 0
+v6f_loop:
+    cmp cx, 8
+    jae v6f_fim
+    mov bx, cx
+    add bx, bx
+    add bx, di
+    mov ax, [bx]
+    cmp ax, 0
+    jne v6f_prox
+    mov dx, cx                     ; conta os zeros a partir de CX
+v6f_cnt:
+    cmp dx, 8
+    jae v6f_cnt_fim
+    mov bx, dx
+    add bx, bx
+    add bx, di
+    mov ax, [bx]
+    cmp ax, 0
+    jne v6f_cnt_fim
+    inc dx
+    jmp v6f_cnt
+v6f_cnt_fim:
+    mov ax, dx
+    sub ax, cx                     ; comprimento da sequencia encontrada
+    cmp ax, [bn]
+    jbe v6f_salta
+    mov [bn], ax                   ; guarda a maior sequencia
+    mov [bi], cx
+v6f_salta:
+    mov cx, dx
+    jmp v6f_loop
+v6f_prox:
+    inc cx
+    jmp v6f_loop
+v6f_fim:
+    mov ax, [bn]                   ; so se abrevia com 2 ou mais grupos nulos
+    cmp ax, 2
+    jae v6p_ini
+    mov ax, 0FFFFh
+    mov [bi], ax
+v6p_ini:
+    mov cx, 0
+v6p_loop:
+    cmp cx, 8
+    jae v6p_fim
+    mov ax, [bi]
+    cmp ax, cx
+    jne v6p_normal
+    mov al, ':'                    ; escreve '::' e salta a sequencia nula
+    call imp_car
+    mov al, ':'
+    call imp_car
+    mov ax, [bn]
+    add cx, ax
+    jmp v6p_loop
+v6p_normal:
+    cmp cx, 0
+    je v6p_sem_sep                 ; o primeiro grupo nao leva ':' antes
+    mov ax, [bi]
+    cmp ax, 0FFFFh
+    je v6p_sep                     ; sem abreviatura -> separador normal
+    mov bx, [bn]
+    add ax, bx
+    cmp ax, cx
+    je v6p_sem_sep                 ; grupo imediatamente depois de '::'
+v6p_sep:
+    mov al, ':'
+    call imp_car
+v6p_sem_sep:
+    mov bx, cx
+    add bx, bx
+    add bx, di
+    mov ax, [bx]
+    call imp_hex_grupo
+    inc cx
+    jmp v6p_loop
+v6p_fim:
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; =============================================================================
+; IMP_HEX_GRUPO - escreve AX em hexadecimal, sem zeros a esquerda
+; =============================================================================
+imp_hex_grupo:
+    push ax
+    push bx
+    push cx
+    push dx
+    mov dx, ax
+    mov bl, 0                      ; 1 depois do primeiro digito escrito
+    mov cx, 4                      ; 4 digitos hexadecimais
+ihg_loop:
+    push cx
+    mov cl, 4
+    rol dx, cl                     ; traz o digito seguinte para os bits 0-3
+    pop cx
+    mov ax, dx
+    and ax, 0Fh
+    cmp ax, 0
+    jne ihg_imp
+    cmp bl, 0
+    jne ihg_imp
+    cmp cx, 1
+    je ihg_imp                     ; valor nulo -> escreve um unico '0'
+    jmp ihg_prox
+ihg_imp:
+    mov bl, 1
+    cmp al, 10
+    jb ihg_dec
+    add al, 'a'-10
+    jmp ihg_car
+ihg_dec:
+    add al, '0'
+ihg_car:
+    call imp_car
+ihg_prox:
+    loop ihg_loop
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; =============================================================================
+; IMP_DEC8 - escreve AL (0..255) em decimal
+; =============================================================================
+imp_dec8:
+    push ax
+    push bx
+    push cx
+    push dx
+    mov bl, 10
+    mov cx, 0
+id8_loop:
+    mov ah, 0
+    div bl                         ; AL = quociente, AH = resto
+    push ax
+    inc cx
+    cmp al, 0
+    jne id8_loop
+id8_out:
+    pop ax
+    mov al, ah
+    add al, '0'
+    call imp_car
+    loop id8_out
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; =============================================================================
+; IMP_DEC16 - escreve AX (0..65535) em decimal
+; =============================================================================
+imp_dec16:
+    push ax
+    push bx
+    push cx
+    push dx
+    mov bx, 10
+    mov cx, 0
+i16_loop:
+    mov dx, 0
+    div bx                         ; AX = quociente, DX = resto
+    push dx
+    inc cx
+    cmp ax, 0
+    jne i16_loop
+i16_out:
+    pop ax
+    add al, '0'
+    call imp_car
+    loop i16_out
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; =============================================================================
+; IMP_DEC32 - escreve DX:AX (valor de 32 bits) em decimal
+;   A divisao de 32 bits por 10 e feita em duas etapas: primeiro a palavra
+;   alta, usando o resto como parte alta do dividendo seguinte.
+; =============================================================================
+imp_dec32:
+    push ax
+    push bx
+    push cx
+    push dx
+    push bp
+    mov bp, 10
+    mov cx, 0
+i32_loop:
+    mov bx, ax                     ; BX = palavra baixa
+    mov ax, dx                     ; AX = palavra alta
+    mov dx, 0
+    div bp                         ; AX = alta/10 , DX = resto
+    xchg ax, bx                    ; BX = quociente alto, AX = palavra baixa
+    div bp                         ; divide resto:baixa por 10
+    push dx                        ; guarda o algarismo
+    inc cx
+    mov dx, bx                     ; DX:AX = quociente de 32 bits
+    mov bx, dx
+    or bx, ax
+    jnz i32_loop
+i32_out:
+    pop ax
+    add al, '0'
+    call imp_car
+    loop i32_out
+    pop bp
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; =============================================================================
+; IMP_BLOCO - escreve CX caracteres a partir de BX
+; =============================================================================
+imp_bloco:
+    push ax
+    push bx
+    push cx
+    cmp cx, 0
+    je ib_fim
+ib_loop:
+    mov al, [bx]
+    call imp_car
+    inc bx
+    loop ib_loop
+ib_fim:
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; =============================================================================
+; LE_LINHA - le uma linha do teclado para 'buffer', terminada por 0
+;   Usa INT 21h/01h (le com eco) e trata o retrocesso (BACKSPACE).
+; =============================================================================
+le_linha:
+    push ax
+    push bx
+    push cx
+    lea bx, [buffer]
+    mov cx, 0
+ll_loop:
+    mov ah, 01h
+    int 21h                        ; AL = caracter lido
+    cmp al, 0Dh
+    je ll_fim                      ; ENTER termina a linha
+    cmp al, 08h
+    je ll_back
+    cmp cx, 120
+    jae ll_loop                    ; protege o limite do buffer
+    mov [bx], al
+    inc bx
+    inc cx
+    jmp ll_loop
+ll_back:
+    cmp cx, 0
+    je ll_loop
+    dec bx
+    dec cx
+    mov al, ' '                    ; apaga o caracter no ecra
+    call imp_car
+    mov al, 08h
+    call imp_car
+    jmp ll_loop
+ll_fim:
+    mov al, 0
+    mov [bx], al                   ; terminador de cadeia
+    call nova_linha
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; =============================================================================
+; IMP_CAR - escreve o caracter em AL (INT 21h/02h)
+; =============================================================================
+imp_car:
+    push ax
+    push bx
+    push cx
+    push dx
+    mov dl, al
+    mov ah, 02h
+    int 21h
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; =============================================================================
+; IMP_STR - escreve a cadeia terminada por '$' apontada por DX (INT 21h/09h)
+; =============================================================================
+imp_str:
+    push ax
+    mov ah, 09h
+    int 21h
+    pop ax
+    ret
+
+; =============================================================================
+; NOVA_LINHA - muda de linha (CR + LF)
+; =============================================================================
+nova_linha:
+    push ax
+    push dx
+    lea dx, [msg_nl]
+    mov ah, 09h
+    int 21h
+    pop dx
+    pop ax
+    ret
+
+; =============================================================================
+; DADOS
+; =============================================================================
+msg_cab     db 0Dh,0Ah,'=============================================================',0Dh,0Ah
+            db ' Calculadora de enderecamento IPv4 / IPv6 - 8086 (16 bits)',0Dh,0Ah
+            db ' Arquitetura de Computadores - Tarefa Laboratorial #05',0Dh,0Ah
+            db '=============================================================',0Dh,0Ah
+            db 'Introduza os dados numa unica linha. Formatos aceites:',0Dh,0Ah
+            db '  IPv4: 172.10.25.135/26',0Dh,0Ah
+            db '  IPv4: 172.10.25.135 255.255.255.192',0Dh,0Ah
+            db '  IPv6: 2001:db8:1234:5678:9abc::135/73',0Dh,0Ah
+            db '  IPv6: 2001:db8:1234:5678:9abc::135 73',0Dh,0Ah
+            db '  IPv6: 2001:db8:1234:5678:9abc::135 ffff:ffff:ffff:ffff:ff80::',0Dh,0Ah
+            db 'ENTER numa linha vazia para terminar.',0Dh,0Ah,'$'
+msg_prompt  db 'Endereco> $'
+msg_fim     db 0Dh,0Ah,'Fim do programa.',0Dh,0Ah,'$'
+msg_nl      db 0Dh,0Ah,'$'
+
+msg_proto   db 'Protocolo ............: $'
+msg_formato db 'Formato ..............: $'
+msg_endr    db 'Endereco introduzido .: $'
+msg_norm    db 'Endereco normalizado .: $'
+msg_pref    db 'Comprimento do prefixo: $'
+msg_masc    db 'Mascara ..............: $'
+msg_rede    db 'Endereco de rede .....: $'
+msg_bcast   db 'Endereco de broadcast : $'
+msg_h1      db 'Primeiro host ........: $'
+msg_h2      db 'Ultimo host ..........: $'
+msg_nhosts  db 'Hosts utilizaveis ....: $'
+msg_prim6   db 'Primeiro endereco ....: $'
+msg_ult6    db 'Ultimo endereco ......: $'
+msg_num6    db 'Total de enderecos ...: 2^$'
+
+txt_ipv4    db 'IPv4 (32 bits)$'
+txt_ipv6    db 'IPv6 (128 bits)$'
+txt_fmt1    db 'Endereco/prefixo (CIDR)$'
+txt_fmt2a   db 'Endereco + mascara de rede (SNM)$'
+txt_fmt2b   db 'Endereco + mascara hexadecimal$'
+txt_fmt3    db 'Endereco + comprimento do prefixo$'
+
+msg_e_proto db 'ERRO: nao foi possivel identificar o protocolo (falta . ou :).',0Dh,0Ah,'$'
+msg_e_addr  db 'ERRO: endereco invalido.',0Dh,0Ah,'$'
+msg_e_pref  db 'ERRO: comprimento de prefixo invalido.',0Dh,0Ah,'$'
+msg_e_sempr db 'ERRO: falta a mascara ou o comprimento do prefixo.',0Dh,0Ah,'$'
+msg_e_mask  db 'ERRO: mascara invalida.',0Dh,0Ah,'$'
+msg_e_cont  db 'ERRO: mascara nao contigua (tem uma transicao de 0 para 1).',0Dh,0Ah,'$'
+msg_e_mista db 'ERRO: mascara de protocolo diferente do endereco.',0Dh,0Ah,'$'
+msg_e_lixo  db 'ERRO: caracteres a mais no fim da linha.',0Dh,0Ah,'$'
+msg_e_p4    db 'ERRO: prefixo IPv4 fora do ambito (use /1 a /30).',0Dh,0Ah,'$'
+msg_e_p6    db 'ERRO: prefixo IPv6 fora do ambito (use /0 a /128).',0Dh,0Ah,'$'
+
+; ---- variaveis ----
+is_v6       db 0                   ; 0 = IPv4 , 1 = IPv6
+fmt_id      db 0                   ; 1 = CIDR , 2 = mascara , 3 = comprimento
+oct         db 0,0,0,0             ; octetos IPv4 lidos
+nwords      dw 2                   ; palavras de 16 bits em uso (2 ou 8)
+nbits       dw 32                  ; bits do endereco (32 ou 128)
+prefixo     dw 0                   ; comprimento do prefixo
+addr_ini    dw 0                   ; ponteiro para o texto do endereco
+addr_len    dw 0                   ; comprimento desse texto
+n_grupos    dw 0                   ; grupos IPv6 explicitos lidos
+idx_gap     dw 0                   ; posicao do '::' (0FFFFh = inexistente)
+sv_si       dw 0                   ; guarda o ponteiro de texto em parse_ipv6
+bi          dw 0                   ; inicio da maior sequencia de zeros
+bn          dw 0                   ; comprimento dessa sequencia
+addr_v      dw 0,0,0,0,0,0,0,0     ; endereco introduzido
+mask_v      dw 0,0,0,0,0,0,0,0     ; mascara
+net_v       dw 0,0,0,0,0,0,0,0     ; endereco de rede
+bc_v        dw 0,0,0,0,0,0,0,0     ; ultimo endereco / broadcast
+tmp_v       dw 0,0,0,0,0,0,0,0     ; grupos IPv6 temporarios
+aux_v       dw 0,0                 ; auxiliar para primeiro/ultimo host
+buffer      db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+            db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+            db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+            db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+            db 0,0,0,0,0,0,0,0,0,0
+
+
+ret
+
+
+
+
